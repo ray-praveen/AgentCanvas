@@ -1,0 +1,657 @@
+import { useState } from 'react';
+import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut } from '@clerk/clerk-react';
+import type {
+  ActivePage,
+  AutomationItem,
+  Conversation,
+  McpServerItem,
+  McpTransport,
+  SkillItem,
+  ToolActionItem,
+  WorkflowTemplate,
+} from './types/workspace';
+import {
+  INITIAL_AUTOMATIONS,
+  INITIAL_CONVERSATIONS,
+  INITIAL_MCP_SERVERS,
+  INITIAL_SKILLS,
+  WORKFLOW_TEMPLATES,
+} from './data/mockWorkspace';
+import { AuthGate, type LocalPreviewUser } from './components/AuthGate';
+import { OpenHandsLogo } from './components/Icons';
+import { Sidebar } from './components/Sidebar';
+import { HomeView } from './components/HomeView';
+import { ConversationView } from './components/ConversationView';
+import { AutomationsView } from './components/AutomationsView';
+import { AutomationDetailView } from './components/AutomationDetailView';
+import { CustomizeLayout } from './components/CustomizeLayout';
+import { SkillsView } from './components/SkillsView';
+import { McpView } from './components/McpView';
+import {
+  AddAutomationModal,
+  AddMcpServerModal,
+  AddSkillModal,
+  SettingsModal,
+  SkillDetailModal,
+  WorkspacePickerModal,
+} from './components/Modals';
+
+interface WorkspaceShellProps {
+  clerkEnabled: boolean;
+  previewUser?: LocalPreviewUser | null;
+  onPreviewSignOut?: () => void;
+}
+
+function WorkspaceShell({
+  clerkEnabled,
+  previewUser,
+  onPreviewSignOut,
+}: WorkspaceShellProps) {
+  const [activePage, setActivePage] = useState<ActivePage>({ type: 'home' });
+  const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
+  const [automations, setAutomations] = useState<AutomationItem[]>(INITIAL_AUTOMATIONS);
+  const [skills, setSkills] = useState<SkillItem[]>(INITIAL_SKILLS);
+  const [mcpServers, setMcpServers] = useState<McpServerItem[]>(INITIAL_MCP_SERVERS);
+
+  const [selectedWorkspace, setSelectedWorkspace] = useState('acme/frontend-app');
+  const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
+  const [runtimeTarget, setRuntimeTarget] = useState('Local');
+
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [addAutomationOpen, setAddAutomationOpen] = useState(false);
+  const [addSkillOpen, setAddSkillOpen] = useState(false);
+  const [inspectedSkillId, setInspectedSkillId] = useState<string | null>(null);
+  const [addMcpOpen, setAddMcpOpen] = useState(false);
+
+  const inspectedSkill = skills.find((s) => s.id === inspectedSkillId) ?? null;
+
+  const callAgentChat = async (
+    convId: string,
+    promptText: string,
+    profile: string,
+    workspace: string,
+  ) => {
+    setIsStreaming(true);
+    setChatError(null);
+    const enabledSkills = skills.filter((s) => s.enabled).map((s) => s.name);
+
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          workspace,
+          enabledSkills,
+          profile,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setChatError(data.error || 'Agent request failed.');
+        return;
+      }
+
+      const rawActions: ToolActionItem[] = Array.isArray(data.actions)
+        ? data.actions.map((a: Record<string, string>, idx: number) => ({
+            id: `act-${Date.now()}-${idx}`,
+            name: a.name || 'inspect_workspace',
+            target: a.target || workspace,
+            status:
+              a.status === 'pending' || a.status === 'cancelled' ? a.status : 'completed',
+            output: a.output || 'Done',
+          }))
+        : [];
+
+      const turnId = `turn-${Date.now()}`;
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== convId) return c;
+          return {
+            ...c,
+            title:
+              c.turns.length <= 1 && typeof data.title === 'string' && data.title
+                ? data.title
+                : c.title,
+            relativeTime: '1s',
+            turns: [
+              ...c.turns,
+              {
+                id: turnId,
+                role: 'assistant',
+                timestamp: 'Just now',
+                thinking: data.thinking,
+                statusText: data.statusText,
+                actions: rawActions,
+                content: data.content,
+                pendingConfirmation: data.requiresConfirmation
+                  ? {
+                      id: `confirm-${turnId}`,
+                      question: 'Do you want to continue with this action?',
+                      status: 'awaiting',
+                      nextStepSummary:
+                        data.nextStepSummary ||
+                        'Applied planned changes and verified workspace checks.',
+                      nextActions: rawActions.map((a) => ({ ...a, status: 'completed' })),
+                    }
+                  : undefined,
+              },
+            ],
+          };
+        }),
+      );
+    } catch {
+      setChatError('Network error connecting to /api/chat.');
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
+  const handleCreateChatFromHome = (promptText: string) => {
+    const newId = `conv-${Date.now()}`;
+    const shortTitle =
+      promptText.length > 36 ? `${promptText.slice(0, 36).trim()}...` : promptText;
+
+    const newConv: Conversation = {
+      id: newId,
+      title: shortTitle,
+      relativeTime: '1s',
+      status: 'active',
+      workspace: selectedWorkspace,
+      model: selectedModel,
+      profile: 'Fast iteration',
+      files: [
+        {
+          path: 'src/index.ts',
+          language: 'typescript',
+          snippet: `// Workspace: ${selectedWorkspace}\nexport const initialized = true;`,
+        },
+      ],
+      turns: [
+        {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          timestamp: 'Just now',
+          content: promptText,
+        },
+      ],
+    };
+
+    setConversations((prev) => [newConv, ...prev]);
+    setActivePage({ type: 'conversation', conversationId: newId });
+    callAgentChat(newId, promptText, newConv.profile, newConv.workspace);
+  };
+
+  const handleSendMessageInConv = (convId: string, text: string) => {
+    const target = conversations.find((c) => c.id === convId);
+    if (!target) return;
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === convId
+          ? {
+              ...c,
+              relativeTime: '1s',
+              turns: [
+                ...c.turns,
+                {
+                  id: `u-${Date.now()}`,
+                  role: 'user',
+                  timestamp: 'Just now',
+                  content: text,
+                },
+              ],
+            }
+          : c,
+      ),
+    );
+
+    callAgentChat(convId, text, target.profile, target.workspace);
+  };
+
+  const handleContinueAction = (convId: string, turnId: string) => {
+    setConversations((prev) =>
+      prev.map((c) => {
+        if (c.id !== convId) return c;
+        const targetTurn = c.turns.find((t) => t.id === turnId);
+        const confirmation = targetTurn?.pendingConfirmation;
+        if (!targetTurn || !confirmation) return c;
+
+        const updatedTurns = c.turns.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                actions: confirmation.nextActions,
+                pendingConfirmation: { ...confirmation, status: 'continued' as const },
+              }
+            : t,
+        );
+
+        return {
+          ...c,
+          relativeTime: '0s',
+          turns: [
+            ...updatedTurns,
+            {
+              id: `done-${Date.now()}`,
+              role: 'assistant',
+              timestamp: 'Just now',
+              statusText: 'Applied changes and ran verification checks.',
+              actions: confirmation.nextActions,
+              content: confirmation.nextStepSummary,
+            },
+          ],
+        };
+      }),
+    );
+  };
+
+  const handleCancelAction = (convId: string, turnId: string) => {
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id !== convId
+          ? c
+          : {
+              ...c,
+              turns: c.turns.map((t) =>
+                t.id === turnId && t.pendingConfirmation
+                  ? {
+                      ...t,
+                      actions: t.actions?.map((a) =>
+                        a.status === 'pending' ? { ...a, status: 'cancelled' } : a,
+                      ),
+                      pendingConfirmation: {
+                        ...t.pendingConfirmation,
+                        status: 'cancelled',
+                      },
+                    }
+                  : t,
+              ),
+            },
+      ),
+    );
+  };
+
+  const handleRunAutomation = (id: string) => {
+    const nowStr = new Date().toLocaleString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
+    setAutomations((prev) =>
+      prev.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              lastRun: 'Just now',
+              activityLog: [
+                {
+                  id: `run-${Date.now()}`,
+                  timestampLabel: nowStr,
+                  status: 'Successful',
+                  duration: '7.4s',
+                  summary: `Manual execution triggered on ${a.repo}.`,
+                  logs: [
+                    `[run] Connected workspace ${a.repo}`,
+                    `[run] Executed profile ${a.llmProfile}`,
+                    `[run] Completed successfully and posted to ${a.notification}`,
+                  ],
+                },
+                ...a.activityLog,
+              ],
+            }
+          : a,
+      ),
+    );
+  };
+
+  const handleLaunchTemplate = (tpl: WorkflowTemplate) => {
+    const newId = `conv-wf-${Date.now()}`;
+    const newConv: Conversation = {
+      id: newId,
+      title: tpl.title,
+      relativeTime: '1s',
+      status: 'active',
+      workspace: tpl.defaultRepo,
+      model: selectedModel,
+      profile: 'Fast iteration',
+      files: [
+        {
+          path: `.openhands/automations/${tpl.id}.yaml`,
+          language: 'yaml',
+          modified: true,
+          snippet: `name: ${tpl.title}\nrepo: ${tpl.defaultRepo}\nschedule: ${tpl.defaultSchedule}\nmcp: ${tpl.integrationName}`,
+        },
+      ],
+      turns: [
+        {
+          id: `wf-u-${Date.now()}`,
+          role: 'user',
+          timestamp: 'Just now',
+          content: `Set up the "${tpl.title}" automation for ${tpl.defaultRepo}: ${tpl.defaultPrompt}`,
+        },
+        {
+          id: `wf-a-${Date.now()}`,
+          role: 'assistant',
+          timestamp: 'Just now',
+          thinking: `Checking connected MCP servers for ${tpl.integrationName} and drafting schedule config.`,
+          statusText: `Prepared workflow template for ${tpl.title}.`,
+          actions: [
+            {
+              id: 'wf-act-1',
+              name: 'check_mcp_connection',
+              target: tpl.integrationName,
+              status: 'completed',
+              output: `${tpl.integrationName} schema ready`,
+            },
+            {
+              id: 'wf-act-2',
+              name: 'register_automation',
+              target: `${tpl.id}.yaml`,
+              status: 'pending',
+              output: 'Ready to save automation',
+            },
+          ],
+          content: `I prepared the \`${tpl.id}.yaml\` automation draft targeting \`${tpl.defaultRepo}\` (${tpl.defaultSchedule}). Confirm below to activate it or customize the prompt.`,
+          pendingConfirmation: {
+            id: `wf-confirm-${Date.now()}`,
+            question: 'Do you want to continue with this action?',
+            status: 'awaiting',
+            nextStepSummary: `Saved \`${tpl.id}.yaml\` and registered the workflow in your Automations list.`,
+            nextActions: [
+              {
+                id: 'wf-act-1',
+                name: 'check_mcp_connection',
+                target: tpl.integrationName,
+                status: 'completed',
+                output: `${tpl.integrationName} schema ready`,
+              },
+              {
+                id: 'wf-act-2',
+                name: 'register_automation',
+                target: `${tpl.id}.yaml`,
+                status: 'completed',
+                output: 'Automation registered',
+              },
+            ],
+          },
+        },
+      ],
+    };
+    setConversations((prev) => [newConv, ...prev]);
+    setActivePage({ type: 'conversation', conversationId: newId });
+  };
+
+  const activeConversation =
+    activePage.type === 'conversation'
+      ? conversations.find((c) => c.id === activePage.conversationId) ?? conversations[0]
+      : null;
+
+  const activeAutomation =
+    activePage.type === 'automation-detail'
+      ? automations.find((a) => a.id === activePage.automationId) ?? automations[0]
+      : null;
+
+  return (
+    <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex overflow-hidden">
+      <Sidebar
+        conversations={conversations}
+        activePage={activePage}
+        onNavigate={(page) => {
+          setChatError(null);
+          setActivePage(page);
+        }}
+        runtimeTarget={runtimeTarget}
+        onChangeRuntimeTarget={setRuntimeTarget}
+        onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
+        onOpenSettingsModal={() => setSettingsModalOpen(true)}
+        clerkEnabled={clerkEnabled}
+        previewUser={previewUser}
+        onPreviewSignOut={onPreviewSignOut}
+      />
+
+      <main className="flex-1 h-full flex flex-col min-w-0 bg-[#18181A] overflow-hidden">
+        {activePage.type === 'home' && (
+          <HomeView
+            selectedWorkspace={selectedWorkspace}
+            selectedModel={selectedModel}
+            onChangeModel={setSelectedModel}
+            onSubmitPrompt={handleCreateChatFromHome}
+            onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
+            isSubmitting={isStreaming}
+          />
+        )}
+
+        {activePage.type === 'conversation' && activeConversation && (
+          <ConversationView
+            conversation={activeConversation}
+            onSendMessage={handleSendMessageInConv}
+            onContinueAction={handleContinueAction}
+            onCancelAction={handleCancelAction}
+            onChangeProfile={(convId, profile) =>
+              setConversations((prev) =>
+                prev.map((c) => (c.id === convId ? { ...c, profile } : c)),
+              )
+            }
+            onToggleArchive={(convId) =>
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === convId
+                    ? { ...c, status: c.status === 'archived' ? 'active' : 'archived' }
+                    : c,
+                ),
+              )
+            }
+            onDeleteConversation={(convId) => {
+              setConversations((prev) => prev.filter((c) => c.id !== convId));
+              setActivePage({ type: 'home' });
+            }}
+            isStreaming={isStreaming}
+            errorMessage={chatError}
+          />
+        )}
+
+        {activePage.type === 'automations' && (
+          <AutomationsView
+            automations={automations}
+            templates={WORKFLOW_TEMPLATES}
+            onSelectAutomation={(id) =>
+              setActivePage({ type: 'automation-detail', automationId: id })
+            }
+            onRunAutomation={handleRunAutomation}
+            onToggleActive={(id) =>
+              setAutomations((prev) =>
+                prev.map((a) => (a.id === id ? { ...a, active: !a.active } : a)),
+              )
+            }
+            onDeleteAutomation={(id) =>
+              setAutomations((prev) => prev.filter((a) => a.id !== id))
+            }
+            onOpenAddAutomation={() => setAddAutomationOpen(true)}
+            onLaunchTemplate={handleLaunchTemplate}
+          />
+        )}
+
+        {activePage.type === 'automation-detail' && activeAutomation && (
+          <AutomationDetailView
+            automation={activeAutomation}
+            onBack={() => setActivePage({ type: 'automations' })}
+            onRunNow={handleRunAutomation}
+            onToggleActive={(id) =>
+              setAutomations((prev) =>
+                prev.map((a) => (a.id === id ? { ...a, active: !a.active } : a)),
+              )
+            }
+            onDelete={(id) => {
+              setAutomations((prev) => prev.filter((a) => a.id !== id));
+              setActivePage({ type: 'automations' });
+            }}
+          />
+        )}
+
+        {(activePage.type === 'skills' || activePage.type === 'mcp') && (
+          <CustomizeLayout
+            activeTab={activePage.type}
+            onSelectTab={(tab) => setActivePage({ type: tab })}
+            runtimeTarget={runtimeTarget}
+          >
+            {activePage.type === 'skills' ? (
+              <SkillsView
+                skills={skills}
+                onToggleSkill={(id) =>
+                  setSkills((prev) =>
+                    prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
+                  )
+                }
+                onInspectSkill={(skill) => setInspectedSkillId(skill.id)}
+                onOpenAddSkill={() => setAddSkillOpen(true)}
+              />
+            ) : (
+              <McpView
+                servers={mcpServers}
+                onToggleInstall={(id) =>
+                  setMcpServers((prev) =>
+                    prev.map((s) => (s.id === id ? { ...s, installed: !s.installed } : s)),
+                  )
+                }
+                onOpenAddCustomServer={() => setAddMcpOpen(true)}
+              />
+            )}
+          </CustomizeLayout>
+        )}
+      </main>
+
+      <WorkspacePickerModal
+        isOpen={workspaceModalOpen}
+        selectedWorkspace={selectedWorkspace}
+        onSelect={setSelectedWorkspace}
+        onClose={() => setWorkspaceModalOpen(false)}
+      />
+
+      <SettingsModal
+        isOpen={settingsModalOpen}
+        runtimeTarget={runtimeTarget}
+        onChangeRuntimeTarget={setRuntimeTarget}
+        onClose={() => setSettingsModalOpen(false)}
+      />
+
+      <AddAutomationModal
+        isOpen={addAutomationOpen}
+        onAdd={({ title, repo, schedule, prompt, llmProfile }) => {
+          const newItem: AutomationItem = {
+            id: `auto-${Date.now()}`,
+            title,
+            description: prompt,
+            repo,
+            branch: 'main',
+            schedule,
+            scheduleDetail: `${schedule} (America/Los_Angeles)`,
+            trigger: 'Schedule',
+            llmProfile,
+            notification: 'Slack digest to #eng-reviews',
+            plugins: ['GitHub', 'Slack'],
+            active: true,
+            createdAt: 'Just now',
+            lastRun: 'Never',
+            prompt,
+            activityLog: [],
+          };
+          setAutomations((prev) => [newItem, ...prev]);
+        }}
+        onClose={() => setAddAutomationOpen(false)}
+      />
+
+      <SkillDetailModal
+        skill={inspectedSkill}
+        onToggle={(id) =>
+          setSkills((prev) =>
+            prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
+          )
+        }
+        onClose={() => setInspectedSkillId(null)}
+      />
+
+      <AddSkillModal
+        isOpen={addSkillOpen}
+        onAdd={({ name, description, slashCommand, promptPreview }) => {
+          const newSkill: SkillItem = {
+            id: `skill-${Date.now()}`,
+            name,
+            sourcePath: `local:workspace/skills/${name}`,
+            description,
+            triggerType: 'Trigger-based',
+            version: 'v1.0.0',
+            slashCommand,
+            enabled: true,
+            promptPreview,
+            installCurl: `openhands skill install local:workspace/skills/${name}`,
+          };
+          setSkills((prev) => [newSkill, ...prev]);
+        }}
+        onClose={() => setAddSkillOpen(false)}
+      />
+
+      <AddMcpServerModal
+        isOpen={addMcpOpen}
+        onAdd={({ name, transport, endpointOrCommand }) => {
+          const newServer: McpServerItem = {
+            id: `mcp-${Date.now()}`,
+            name,
+            transport: transport as McpTransport,
+            endpointOrCommand,
+            description: `Custom ${transport} Model Context Protocol server.`,
+            installed: true,
+            brand: 'custom',
+          };
+          setMcpServers((prev) => [newServer, ...prev]);
+        }}
+        onClose={() => setAddMcpOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
+  const [previewUser, setPreviewUser] = useState<LocalPreviewUser | null>(null);
+
+  if (!clerkEnabled) {
+    if (!previewUser) {
+      return <AuthGate clerkEnabled={false} onPreviewAuth={setPreviewUser} />;
+    }
+    return (
+      <WorkspaceShell
+        clerkEnabled={false}
+        previewUser={previewUser}
+        onPreviewSignOut={() => setPreviewUser(null)}
+      />
+    );
+  }
+
+  return (
+    <>
+      <ClerkLoading>
+        <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
+          <OpenHandsLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
+          <span className="text-[13px]">Loading authentication...</span>
+        </div>
+      </ClerkLoading>
+
+      <ClerkLoaded>
+        <SignedOut>
+          <AuthGate clerkEnabled />
+        </SignedOut>
+        <SignedIn>
+          <WorkspaceShell clerkEnabled />
+        </SignedIn>
+      </ClerkLoaded>
+    </>
+  );
+}
