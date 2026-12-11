@@ -1,0 +1,6 @@
+{
+  "name": "AgentCanvas",
+  "description": "Generative UI and design system sandbox governed by typed Zod schemas, live WCAG contrast math, and W3C design token export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
