@@ -53,7 +53,7 @@ export function AuthGate({ clerkEnabled, onPreviewAuth }: AuthGateProps) {
             <OpenHandsLogo className="w-6 h-6" />
           </div>
           <h1 className="font-display text-[24px] font-semibold tracking-tight text-[#F4F4F5]">
-            OpenHands Workspace
+            CanvixAI Workspace
           </h1>
           <p className="text-[13px] text-[#9A9AA1] max-w-[340px] leading-relaxed">
             Sign in or create an account to open your coding, automation, and MCP workspace.
