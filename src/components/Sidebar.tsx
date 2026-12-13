@@ -15,8 +15,7 @@ import {
   Settings,
 } from 'lucide-react';
 import type { ActivePage, Conversation, PlanId } from '../types/workspace';
-import type { LocalPreviewUser } from './AuthGate';
-import { OpenHandsLogo } from './Icons';
+import { CanvixLogo } from './Icons';
 
 interface SidebarProps {
   conversations: Conversation[];
@@ -26,9 +25,6 @@ interface SidebarProps {
   onChangeRuntimeTarget: (target: string) => void;
   onOpenWorkspaceModal: () => void;
   onOpenSettingsModal: () => void;
-  clerkEnabled: boolean;
-  previewUser?: LocalPreviewUser | null;
-  onPreviewSignOut?: () => void;
   currentPlanId: PlanId;
 }
 
@@ -98,60 +94,6 @@ function ClerkAccountRow({
   );
 }
 
-function PreviewAccountRow({
-  collapsed,
-  user,
-  onSignOut,
-  currentPlanId,
-  onOpenBilling,
-}: {
-  collapsed: boolean;
-  user: LocalPreviewUser;
-  onSignOut: () => void;
-  currentPlanId: PlanId;
-  onOpenBilling: () => void;
-}) {
-  const initial = (user.name.trim()[0] || user.email.trim()[0] || 'U').toUpperCase();
-
-  return (
-    <div className="border-t border-[#242428] px-2.5 py-2 flex items-center justify-between gap-2">
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span className="w-7 h-7 rounded-full bg-[#27272D] border border-[#3A3A42] flex items-center justify-center text-[11.5px] font-semibold text-[#F4F4F5] shrink-0">
-          {initial}
-        </span>
-        {!collapsed && (
-          <div className="flex flex-col min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[12px] font-medium text-[#F4F4F5] truncate">
-                {user.name}
-              </span>
-              <button
-                type="button"
-                onClick={onOpenBilling}
-                className="px-1.5 py-0.5 rounded bg-[#242429] border border-[#34343B] text-[9.5px] font-medium text-[#D4D4D8] hover:text-white shrink-0"
-              >
-                {PLAN_LABELS[currentPlanId]}
-              </button>
-            </div>
-            <span className="text-[10.5px] text-[#71717A] truncate">{user.email}</span>
-          </div>
-        )}
-      </div>
-      {!collapsed && (
-        <button
-          type="button"
-          onClick={onSignOut}
-          aria-label="Sign out"
-          title="Sign out"
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-[#1E1E22] transition-colors shrink-0"
-        >
-          <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
-        </button>
-      )}
-    </div>
-  );
-}
-
 export function Sidebar({
   conversations,
   activePage,
@@ -160,9 +102,6 @@ export function Sidebar({
   onChangeRuntimeTarget,
   onOpenWorkspaceModal,
   onOpenSettingsModal,
-  clerkEnabled,
-  previewUser,
-  onPreviewSignOut,
   currentPlanId,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -203,9 +142,9 @@ export function Sidebar({
             type="button"
             onClick={() => onNavigate({ type: 'home' })}
             className="inline-flex items-center gap-2 text-[#F4F4F5] hover:opacity-90 focus-visible:outline-none"
-            title="Canvix AI Home"
+            title="CanvixAI Home"
           >
-            <OpenHandsLogo className="w-6 h-6 text-[#F4F4F5]" />
+            <CanvixLogo className="w-6 h-6 text-[#F4F4F5]" />
           </button>
           <button
             type="button"
@@ -395,24 +334,11 @@ export function Sidebar({
           )}
         </div>
 
-        {clerkEnabled ? (
-          <ClerkAccountRow
-            collapsed={collapsed}
-            currentPlanId={currentPlanId}
-            onOpenBilling={() => onNavigate({ type: 'billing' })}
-          />
-        ) : (
-          previewUser &&
-          onPreviewSignOut && (
-            <PreviewAccountRow
-              collapsed={collapsed}
-              user={previewUser}
-              onSignOut={onPreviewSignOut}
-              currentPlanId={currentPlanId}
-              onOpenBilling={() => onNavigate({ type: 'billing' })}
-            />
-          )
-        )}
+        <ClerkAccountRow
+          collapsed={collapsed}
+          currentPlanId={currentPlanId}
+          onOpenBilling={() => onNavigate({ type: 'billing' })}
+        />
       </div>
     </aside>
   );

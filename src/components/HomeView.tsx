@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowUp, ChevronDown, Folder, Plus } from 'lucide-react';
+import { ArrowUp, ChevronDown, Folder, Plus, Sparkles } from 'lucide-react';
 
 interface HomeViewProps {
   selectedWorkspace: string;
@@ -11,9 +11,16 @@ interface HomeViewProps {
 }
 
 const MODEL_OPTIONS = [
-  { id: 'gemini-3.8-flash', label: 'Model', menuLabel: 'gemini-3.8-flash (Default)' },
-  { id: 'Fast iteration', label: 'Fast iteration', menuLabel: 'Fast iteration' },
-  { id: 'Deep reasoning', label: 'Deep reasoning', menuLabel: 'Deep reasoning' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', menuLabel: 'gemini-3.8-flash (Default)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Lite', menuLabel: 'gemini-3.5-flash-lite (Fast)' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash', menuLabel: 'gemini-3-flash-preview' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', menuLabel: 'gemini-3.1-pro-preview (Pro)' },
+];
+
+const COMPANION_STARTERS = [
+  'Audit my repository auth and suggest security improvements',
+  'Design a scalable REST API rate limiter with Redis',
+  'Review TypeScript architecture and propose performance wins',
 ];
 
 export function HomeView({
@@ -35,11 +42,15 @@ export function HomeView({
   };
 
   const activeModelLabel =
-    MODEL_OPTIONS.find((m) => m.id === selectedModel)?.label ?? 'Model';
+    MODEL_OPTIONS.find((m) => m.id === selectedModel)?.label ?? 'Gemini 3.8 Flash';
 
   return (
     <div className="flex-1 h-full flex flex-col items-center justify-center px-6">
-      <div className="w-full max-w-[600px] flex flex-col items-center">
+      <div className="w-full max-w-[620px] flex flex-col items-center">
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1E1E23] border border-[#2D2D35] text-[11.5px] text-[#D4D4D8] mb-3">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+          <span>CanvixAI Companion · Powered by Gemini</span>
+        </span>
         <h1 className="font-display text-[28px] font-semibold tracking-tight text-[#F4F4F5] mb-6 text-center">
           Let&apos;s Start Building!
         </h1>
@@ -55,7 +66,7 @@ export function HomeView({
                 handleSubmit();
               }
             }}
-            placeholder="What do you want to build?"
+            placeholder="Ask CanvixAI Companion anything or describe what to build..."
             className="w-full bg-transparent text-[14px] text-[#EDEDEF] placeholder-[#8A8A93] resize-none focus:outline-none leading-relaxed"
           />
 
@@ -81,7 +92,7 @@ export function HomeView({
               </button>
 
               {modelOpen && (
-                <div className="absolute left-8 top-8 w-52 rounded-lg bg-[#232327] border border-[#34343A] shadow-xl py-1 z-30">
+                <div className="absolute left-8 top-8 w-56 rounded-lg bg-[#232327] border border-[#34343A] shadow-xl py-1 z-30">
                   {MODEL_OPTIONS.map((m) => (
                     <button
                       key={m.id}
@@ -115,7 +126,7 @@ export function HomeView({
           </div>
         </div>
 
-        <div className="w-full mt-3 flex items-center justify-start">
+        <div className="w-full mt-3 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={onOpenWorkspaceModal}
@@ -127,6 +138,20 @@ export function HomeView({
               <span className="text-[#71717A] font-mono text-[11px]">{selectedWorkspace}</span>
             )}
           </button>
+        </div>
+
+        <div className="w-full mt-5 flex flex-wrap gap-2">
+          {COMPANION_STARTERS.map((starter) => (
+            <button
+              key={starter}
+              type="button"
+              onClick={() => onSubmitPrompt(starter)}
+              disabled={isSubmitting}
+              className="px-3 py-1.5 rounded-xl bg-[#1B1B1F] border border-[#2A2A30] text-[12px] text-[#A1A1AA] hover:text-[#F4F4F5] hover:border-[#3A3A42] transition-colors text-left"
+            >
+              {starter}
+            </button>
+          ))}
         </div>
       </div>
     </div>

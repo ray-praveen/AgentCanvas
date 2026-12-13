@@ -1,7 +1,7 @@
 import { Box, Cpu } from 'lucide-react';
 import type { BrandKind } from '../types/workspace';
 
-export function OpenHandsLogo({ className = 'w-6 h-6' }: { className?: string }) {
+export function CanvixLogo({ className = 'w-6 h-6' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 28 24"

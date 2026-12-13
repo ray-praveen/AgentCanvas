@@ -497,12 +497,12 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     title: 'GitHub repository monitor',
     category: 'Developer tools',
     description:
-      'Watch a repository for @OpenHands mentions in issues and PR comments, start a conversation, and post the...',
+      'Watch a repository for @CanvixAI mentions in issues and PR comments, start a conversation, and post the...',
     brand: 'github',
     integrationName: 'GitHub',
     mcpRequiredText: '1 MCPs to connect before launch',
     defaultPrompt:
-      'Watch repository for @OpenHands mentions in issues and PR comments and respond with actionable code patches.',
+      'Watch repository for @CanvixAI mentions in issues and PR comments and respond with actionable code patches.',
     defaultRepo: 'acme/backend-api',
     defaultSchedule: 'On mention webhook',
   },
@@ -525,12 +525,12 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     title: 'Slack channel monitor',
     category: 'Team communication',
     description:
-      'Watch Slack channels for @openhands mentions, open a conversation with the message context, and reply in the...',
+      'Watch Slack channels for @canvixai mentions, open a conversation with the message context, and reply in the...',
     brand: 'slack',
     integrationName: 'Slack',
     mcpRequiredText: '1 MCPs to connect before launch',
     defaultPrompt:
-      'Watch engineering Slack channels for @openhands mentions and reply in-thread with diagnostics.',
+      'Watch engineering Slack channels for @canvixai mentions and reply in-thread with diagnostics.',
     defaultRepo: 'acme/backend-api',
     defaultSchedule: 'Realtime stream',
   },
@@ -582,7 +582,7 @@ export const INITIAL_SKILLS: SkillItem[] = [
   {
     id: 'skill-code-review',
     name: 'code-review',
-    sourcePath: 'github:OpenHands/extensions/skills/code-review',
+    sourcePath: 'github:CanvixAI/extensions/skills/code-review',
     description:
       'Structured code review focused on correctness, security, and maintainability.',
     triggerType: 'Auto-discovery',
@@ -591,12 +591,12 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Inspect changed files for race conditions, auth boundary gaps, unhandled promise rejections, and missing regression tests.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/code-review',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/code-review',
   },
   {
     id: 'skill-docker',
     name: 'docker',
-    sourcePath: 'github:OpenHands/extensions/skills/docker',
+    sourcePath: 'github:CanvixAI/extensions/skills/docker',
     description: 'Run and manage containers, including local Docker daemon setup.',
     triggerType: 'Auto-discovery',
     version: 'v0.9.1',
@@ -604,12 +604,12 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Verify multi-stage Dockerfile caching, non-root user permissions, and healthcheck readiness before container launch.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/docker',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/docker',
   },
   {
     id: 'skill-prd',
     name: 'prd',
-    sourcePath: 'github:OpenHands/extensions/skills/prd',
+    sourcePath: 'github:CanvixAI/extensions/skills/prd',
     description: 'Draft a product requirements document for a new feature.',
     triggerType: 'Trigger-based',
     version: 'v1.0.0',
@@ -617,12 +617,12 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Produce a concise PRD covering problem statement, target personas, functional requirements, and measurable acceptance criteria.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/prd',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/prd',
   },
   {
     id: 'skill-repo-rules',
     name: 'repo-rules',
-    sourcePath: 'github:OpenHands/extensions/skills/repo-rules',
+    sourcePath: 'github:CanvixAI/extensions/skills/repo-rules',
     description: 'Repository-specific coding standards and review checklist.',
     triggerType: 'Auto-discovery',
     version: 'Always active',
@@ -630,12 +630,12 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Enforce TypeScript strict mode, existing lint conventions, and zero breaking changes to public exports.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/repo-rules',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/repo-rules',
   },
   {
     id: 'skill-release-notes',
     name: 'release-notes',
-    sourcePath: 'github:OpenHands/extensions/skills/release-notes',
+    sourcePath: 'github:CanvixAI/extensions/skills/release-notes',
     description: 'Generate release notes from merged pull requests.',
     triggerType: 'Auto-discovery',
     version: 'v1.1.0',
@@ -643,12 +643,12 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Group merged PRs since last tag into Features, Fixes, and Breaking Changes with contributor attribution.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/release-notes',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/release-notes',
   },
   {
     id: 'skill-test-runner',
     name: 'test-runner',
-    sourcePath: 'github:OpenHands/extensions/skills/test-runner',
+    sourcePath: 'github:CanvixAI/extensions/skills/test-runner',
     description: 'Run the project test suite and summarize failures.',
     triggerType: 'Auto-discovery',
     version: 'v1.0.3',
@@ -656,7 +656,7 @@ export const INITIAL_SKILLS: SkillItem[] = [
     enabled: true,
     promptPreview:
       'Detect Jest/Vitest/Pytest runner, execute affected specs first, and summarize failing assertions with file/line links.',
-    installCurl: 'openhands skill install github:OpenHands/extensions/skills/test-runner',
+    installCurl: 'canvixai skill install github:CanvixAI/extensions/skills/test-runner',
   },
 ];
 

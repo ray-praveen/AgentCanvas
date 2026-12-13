@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut, useAuth } from '@clerk/clerk-react';
+import {
+  ClerkLoaded,
+  ClerkLoading,
+  SignedIn,
+  SignedOut,
+  useAuth,
+  useClerk,
+  useUser,
+} from '@clerk/clerk-react';
 import type {
   ActivePage,
   AutomationItem,
@@ -18,8 +26,8 @@ import {
   INITIAL_SKILLS,
   WORKFLOW_TEMPLATES,
 } from './data/mockWorkspace';
-import { AuthGate, type LocalPreviewUser } from './components/AuthGate';
-import { OpenHandsLogo } from './components/Icons';
+import { AuthGate } from './components/AuthGate';
+import { CanvixLogo } from './components/Icons';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
 import { ConversationView } from './components/ConversationView';
@@ -39,18 +47,10 @@ import {
 } from './components/Modals';
 
 interface WorkspaceShellProps {
-  clerkEnabled: boolean;
-  previewUser?: LocalPreviewUser | null;
-  onPreviewSignOut?: () => void;
-  getAuthToken?: () => Promise<string | null>;
+  getAuthToken: () => Promise<string | null>;
 }
 
-function WorkspaceShell({
-  clerkEnabled,
-  previewUser,
-  onPreviewSignOut,
-  getAuthToken,
-}: WorkspaceShellProps) {
+function WorkspaceShell({ getAuthToken }: WorkspaceShellProps) {
   const [activePage, setActivePage] = useState<ActivePage>({ type: 'home' });
   const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
   const [automations, setAutomations] = useState<AutomationItem[]>(INITIAL_AUTOMATIONS);
@@ -79,15 +79,11 @@ function WorkspaceShell({
   const authedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
       const headers = new Headers(options.headers);
-      if (getAuthToken) {
-        const token = await getAuthToken();
-        if (token) headers.set('Authorization', `Bearer ${token}`);
-      } else if (previewUser) {
-        headers.set('x-preview-user', JSON.stringify(previewUser));
-      }
+      const token = await getAuthToken();
+      if (token) headers.set('Authorization', `Bearer ${token}`);
       return fetch(url, { ...options, headers });
     },
-    [getAuthToken, previewUser],
+    [getAuthToken],
   );
 
   useEffect(() => {
@@ -117,6 +113,7 @@ function WorkspaceShell({
     promptText: string,
     profile: string,
     workspace: string,
+    model: string,
   ) => {
     setIsStreaming(true);
     setChatError(null);
@@ -131,6 +128,7 @@ function WorkspaceShell({
           workspace,
           enabledSkills,
           profile,
+          model,
         }),
       });
       const data = await response.json();
@@ -169,6 +167,8 @@ function WorkspaceShell({
                 timestamp: 'Just now',
                 thinking: data.thinking,
                 statusText: data.statusText,
+                modelUsed: data.modelUsed,
+                suggestions: Array.isArray(data.suggestions) ? data.suggestions : undefined,
                 actions: rawActions,
                 content: data.content,
                 pendingConfirmation: data.requiresConfirmation
@@ -226,7 +226,7 @@ function WorkspaceShell({
 
     setConversations((prev) => [newConv, ...prev]);
     setActivePage({ type: 'conversation', conversationId: newId });
-    callAgentChat(newId, promptText, newConv.profile, newConv.workspace);
+    callAgentChat(newId, promptText, newConv.profile, newConv.workspace, newConv.model);
   };
 
   const handleSendMessageInConv = (convId: string, text: string) => {
@@ -253,7 +253,7 @@ function WorkspaceShell({
       ),
     );
 
-    callAgentChat(convId, text, target.profile, target.workspace);
+    callAgentChat(convId, text, target.profile, target.workspace, target.model);
   };
 
   const handleContinueAction = (convId: string, turnId: string) => {
@@ -368,7 +368,7 @@ function WorkspaceShell({
       profile: 'Fast iteration',
       files: [
         {
-          path: `.openhands/automations/${tpl.id}.yaml`,
+          path: `.canvixai/automations/${tpl.id}.yaml`,
           language: 'yaml',
           modified: true,
           snippet: `name: ${tpl.title}\nrepo: ${tpl.defaultRepo}\nschedule: ${tpl.defaultSchedule}\nmcp: ${tpl.integrationName}`,
@@ -463,9 +463,6 @@ function WorkspaceShell({
         onChangeRuntimeTarget={setRuntimeTarget}
         onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
         onOpenSettingsModal={() => setSettingsModalOpen(true)}
-        clerkEnabled={clerkEnabled}
-        previewUser={previewUser}
-        onPreviewSignOut={onPreviewSignOut}
         currentPlanId={billing?.currentPlanId ?? 'starter'}
       />
 
@@ -493,6 +490,11 @@ function WorkspaceShell({
             onChangeProfile={(convId, profile) =>
               setConversations((prev) =>
                 prev.map((c) => (c.id === convId ? { ...c, profile } : c)),
+              )
+            }
+            onChangeModel={(convId, model) =>
+              setConversations((prev) =>
+                prev.map((c) => (c.id === convId ? { ...c, model } : c)),
               )
             }
             onToggleArchive={(convId) =>
@@ -655,7 +657,7 @@ function WorkspaceShell({
             slashCommand,
             enabled: true,
             promptPreview,
-            installCurl: `openhands skill install local:workspace/skills/${name}`,
+            installCurl: `canvixai skill install local:workspace/skills/${name}`,
           };
           setSkills((prev) => [newSkill, ...prev]);
         }}
@@ -682,32 +684,63 @@ function WorkspaceShell({
   );
 }
 
-function ClerkAuthenticatedWorkspace() {
+function ClerkVerifiedGate() {
   const { getToken } = useAuth();
-  return <WorkspaceShell clerkEnabled getAuthToken={getToken} />;
+  const { user, isLoaded } = useUser();
+  const { signOut } = useClerk();
+
+  if (!isLoaded) {
+    return (
+      <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
+        <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
+        <span className="text-[13px]">Verifying user account...</span>
+      </div>
+    );
+  }
+
+  const hasVerifiedEmail = Boolean(
+    user?.emailAddresses.some((e) => e.verification?.status === 'verified'),
+  );
+  const hasVerifiedExternal = Boolean(
+    user?.externalAccounts.some((ext) => ext.verification?.status === 'verified'),
+  );
+
+  if (!user || (!hasVerifiedEmail && !hasVerifiedExternal)) {
+    return (
+      <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex flex-col items-center justify-center px-4 gap-4">
+        <div className="max-w-md w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 text-center flex flex-col gap-3">
+          <h2 className="font-display text-[18px] font-semibold text-[#F4F4F5]">
+            Account Verification Required
+          </h2>
+          <p className="text-[13px] text-[#9A9AA1]">
+            Only users with a verified Google, Apple, or confirmed email identity can access
+            CanvixAI.
+          </p>
+          <button
+            type="button"
+            onClick={() => signOut({ redirectUrl: '/' })}
+            className="h-9 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold hover:bg-white"
+          >
+            Return to Login
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return <WorkspaceShell getAuthToken={getToken} />;
 }
 
 export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
-  const [previewUser, setPreviewUser] = useState<LocalPreviewUser | null>(null);
-
   if (!clerkEnabled) {
-    if (!previewUser) {
-      return <AuthGate clerkEnabled={false} onPreviewAuth={setPreviewUser} />;
-    }
-    return (
-      <WorkspaceShell
-        clerkEnabled={false}
-        previewUser={previewUser}
-        onPreviewSignOut={() => setPreviewUser(null)}
-      />
-    );
+    return <AuthGate clerkEnabled={false} />;
   }
 
   return (
     <>
       <ClerkLoading>
         <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
-          <OpenHandsLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
+          <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
           <span className="text-[13px]">Loading authentication...</span>
         </div>
       </ClerkLoading>
@@ -717,7 +750,7 @@ export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
           <AuthGate clerkEnabled />
         </SignedOut>
         <SignedIn>
-          <ClerkAuthenticatedWorkspace />
+          <ClerkVerifiedGate />
         </SignedIn>
       </ClerkLoaded>
     </>

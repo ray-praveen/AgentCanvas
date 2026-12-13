@@ -17,7 +17,7 @@ export function CustomizeLayout({
   const syncLabel = runtimeTarget.includes('Remote')
     ? 'Remote backend (http://localhost:3020)'
     : runtimeTarget.includes('Cloud')
-      ? 'Cloud Sandbox (wss://sandbox.openhands.dev)'
+      ? 'Cloud Sandbox (wss://sandbox.canvixai.dev)'
       : 'Local backend (http://localhost:3020)';
 
   const tabClass = (tab: 'skills' | 'mcp') =>

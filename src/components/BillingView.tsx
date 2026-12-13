@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useUser } from '@clerk/clerk-react';
 import {
   Building2,
   Check,
@@ -38,9 +39,8 @@ interface ActiveOrderSession {
   planName: string;
   billingCycle: BillingCycle;
   razorpayKeyId: string;
-  mode: 'live' | 'sandbox';
-  upiUri: string;
-  qrDataUrl: string;
+  upiUri: string | null;
+  qrDataUrl: string | null;
 }
 
 const PAYMENT_TABS: {
@@ -87,12 +87,82 @@ function detectCardNetwork(raw: string): string {
   return 'Card';
 }
 
+function luhnCheck(digits: string): boolean {
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let digit = Number(digits[i]);
+    if (Number.isNaN(digit)) return false;
+    if (shouldDouble) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+const KNOWN_TEST_CARDS = new Set([
+  '4111111111111111',
+  '4242424242424242',
+  '5555555555554444',
+  '4000000000000002',
+  '378282246310005',
+]);
+
+function validateRealCardDetails(
+  method: 'card' | 'atm',
+  cardNumber: string,
+  cardExpiry: string,
+  cardCvv: string,
+  cardHolder: string,
+  atmPin: string,
+): string | null {
+  const digits = cardNumber.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19 || !luhnCheck(digits)) {
+    return 'Enter a valid card number.';
+  }
+  if (KNOWN_TEST_CARDS.has(digits) || /^(\d)\1+$/.test(digits)) {
+    return 'Test or dummy card numbers are not accepted. Use a real card.';
+  }
+  const expMatch = /^(0[1-9]|1[0-2])\/(\d{2})$/.exec(cardExpiry.trim());
+  if (!expMatch) {
+    return 'Enter expiry in MM/YY format.';
+  }
+  const expMonth = Number(expMatch[1]);
+  const expYear = 2000 + Number(expMatch[2]);
+  const now = new Date();
+  if (
+    expYear < now.getFullYear() ||
+    (expYear === now.getFullYear() && expMonth < now.getMonth() + 1)
+  ) {
+    return 'Card is expired. Enter a valid future expiry date.';
+  }
+  if (!/^\d{3,4}$/.test(cardCvv.trim())) {
+    return 'Enter a valid 3 or 4 digit CVV.';
+  }
+  if (cardHolder.trim().length < 2) {
+    return 'Enter the cardholder name as printed on the card.';
+  }
+  if (method === 'atm' && !/^\d{4}$/.test(atmPin.trim())) {
+    return 'Enter your 4-digit ATM PIN.';
+  }
+  return null;
+}
+
 export function BillingView({
   billing,
   isLoading,
   authedFetch,
   onBillingUpdated,
 }: BillingViewProps) {
+  const { user } = useUser();
+  const realUserName =
+    user?.fullName || user?.firstName || billing?.userName || '';
+  const realUserEmail =
+    user?.primaryEmailAddress?.emailAddress || billing?.userEmail || '';
+
   const [cycle, setCycle] = useState<BillingCycle>(billing?.billingCycle ?? 'monthly');
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
   const [method, setMethod] = useState<PaymentMethodType>('qr');
@@ -104,18 +174,22 @@ export function BillingView({
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [inspectedTxn, setInspectedTxn] = useState<PaymentTransaction | null>(null);
 
-  // Payment form inputs
-  const [upiId, setUpiId] = useState('praveen@okaxis');
+  // Real payment form inputs (no prefilled dummy/sample values)
+  const [upiId, setUpiId] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [cardExpiry, setCardExpiry] = useState('');
   const [cardCvv, setCardCvv] = useState('');
-  const [cardHolder, setCardHolder] = useState('');
+  const [cardHolder, setCardHolder] = useState(realUserName);
   const [atmPin, setAtmPin] = useState('');
   const [bankCode, setBankCode] = useState(BANKS[0]);
 
   useEffect(() => {
     if (billing?.billingCycle) setCycle(billing.billingCycle);
   }, [billing?.billingCycle]);
+
+  useEffect(() => {
+    if (realUserName && !cardHolder) setCardHolder(realUserName);
+  }, [realUserName, cardHolder]);
 
   const plans = billing?.plans ?? [];
   const currentPlanId = billing?.currentPlanId ?? 'starter';
@@ -138,7 +212,7 @@ export function BillingView({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Failed to initialize payment order.');
+        setError(data.error || 'Failed to initialize Razorpay payment order.');
         return;
       }
 
@@ -152,7 +226,7 @@ export function BillingView({
       setSelectedPlan(plan);
       setOrder(data as ActiveOrderSession);
     } catch {
-      setError('Network error reaching payment server.');
+      setError('Network error reaching Razorpay order endpoint.');
     } finally {
       setCreatingOrder(false);
     }
@@ -172,7 +246,7 @@ export function BillingView({
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Payment verification failed.');
+      throw new Error(data.error || 'Razorpay payment verification failed.');
     }
     if (data.billing) onBillingUpdated(data.billing);
     if (data.transaction) setSuccessTxn(data.transaction);
@@ -184,89 +258,93 @@ export function BillingView({
     e?.preventDefault();
     if (!order || processingPayment) return;
     setError(null);
-    setProcessingPayment(true);
 
-    try {
-      if (order.mode === 'live') {
-        const loaded = await loadRazorpayCheckoutScript();
-        if (!loaded || !window.Razorpay) {
-          throw new Error('Could not load Razorpay Checkout script.');
-        }
-
-        const rzp = new window.Razorpay({
-          key: order.razorpayKeyId,
-          amount: order.amountPaise,
-          currency: 'INR',
-          name: 'Canvix AI',
-          description: `${order.planName} (${order.billingCycle})`,
-          order_id: order.orderId,
-          handler: async (response: {
-            razorpay_order_id: string;
-            razorpay_payment_id: string;
-            razorpay_signature: string;
-          }) => {
-            try {
-              await handleVerifyPayment({
-                orderId: response.razorpay_order_id,
-                paymentId: response.razorpay_payment_id,
-                signature: response.razorpay_signature,
-                paymentMethod: method,
-              });
-            } catch (err: unknown) {
-              setError(err instanceof Error ? err.message : 'Verification error.');
-            } finally {
-              setProcessingPayment(false);
-            }
-          },
-          modal: {
-            ondismiss: () => setProcessingPayment(false),
-          },
-          theme: { color: '#18181A' },
-        });
-        rzp.open();
+    if (method === 'upi') {
+      const cleanUpi = upiId.trim();
+      if (!/^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(cleanUpi) || /example|test|fake/i.test(cleanUpi)) {
+        setError('Enter your real UPI ID (e.g. yourname@okicici).');
         return;
       }
+    } else if (method === 'card' || method === 'atm') {
+      const validationError = validateRealCardDetails(
+        method,
+        cardNumber,
+        cardExpiry,
+        cardCvv,
+        cardHolder,
+        atmPin,
+      );
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+    } else if (method === 'netbanking' && !bankCode.trim()) {
+      setError('Select your bank to proceed.');
+      return;
+    }
 
-      const authRes = await authedFetch('/api/payments/sandbox-authorize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: order.orderId,
-          paymentMethod: method,
-          upiId,
-          cardNumber,
-          cardExpiry,
-          cardCvv,
-          atmPin,
-          bankCode,
-        }),
-      });
-      const authData = await authRes.json();
-      if (!authRes.ok) {
-        throw new Error(authData.error || 'Payment authorization failed.');
+    setProcessingPayment(true);
+    try {
+      const loaded = await loadRazorpayCheckoutScript();
+      if (!loaded || !window.Razorpay) {
+        throw new Error('Could not load Razorpay Checkout SDK.');
       }
 
-      await handleVerifyPayment({
-        orderId: authData.orderId,
-        paymentId: authData.paymentId,
-        signature: authData.signature,
-        paymentMethod: authData.paymentMethod,
-        methodDetail: authData.methodDetail,
-      });
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Payment failed.');
-    } finally {
-      if (order.mode !== 'live') setProcessingPayment(false);
-    }
-  };
+      const methodDetail =
+        method === 'upi'
+          ? upiId.trim()
+          : method === 'card' || method === 'atm'
+            ? cardNumber.replace(/\D/g, '').slice(-4)
+            : method === 'netbanking'
+              ? bankCode
+              : 'UPI QR';
 
-  const fillSampleVisa = () => {
-    // Standard Razorpay / Stripe Luhn-valid test Visa number
-    setCardNumber('4111 1111 1111 1111');
-    setCardExpiry('12/29');
-    setCardCvv('123');
-    setCardHolder('Praveen Ray');
-    if (method === 'atm') setAtmPin('4589');
+      const rzp = new window.Razorpay({
+        key: order.razorpayKeyId,
+        amount: order.amountPaise,
+        currency: 'INR',
+        name: 'CanvixAI',
+        description: `${order.planName} (${order.billingCycle})`,
+        order_id: order.orderId,
+        prefill: {
+          name: cardHolder.trim() || realUserName,
+          email: realUserEmail,
+          ...(method === 'upi' ? { vpa: upiId.trim() } : {}),
+        },
+        notes: {
+          planId: order.planId,
+          paymentMethod: method,
+          methodDetail,
+        },
+        handler: async (response: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          try {
+            await handleVerifyPayment({
+              orderId: response.razorpay_order_id,
+              paymentId: response.razorpay_payment_id,
+              signature: response.razorpay_signature,
+              paymentMethod: method,
+              methodDetail,
+            });
+          } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : 'Verification error.');
+          } finally {
+            setProcessingPayment(false);
+          }
+        },
+        modal: {
+          ondismiss: () => setProcessingPayment(false),
+        },
+        theme: { color: '#18181A' },
+      });
+      rzp.open();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Payment initialization failed.');
+      setProcessingPayment(false);
+    }
   };
 
   const copyUpiUri = async () => {
@@ -283,27 +361,32 @@ export function BillingView({
   return (
     <div className="flex-1 h-full overflow-y-auto px-6 md:px-8 py-7 page-enter">
       <div className="max-w-[920px] mx-auto flex flex-col gap-6">
-        {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-2.5">
               <h1 className="font-display text-[20px] font-semibold text-[#F4F4F5]">
                 Billing &amp; Razorpay Checkout
               </h1>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#202025] border border-[#32323A] text-[11px] text-emerald-400">
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#202025] border border-[#32323A] text-[11px] ${
+                  billing?.razorpayConfigured ? 'text-emerald-400' : 'text-[#A1A1AA]'
+                }`}
+              >
                 <ShieldCheck className="w-3 h-3" />
                 <span>
-                  {billing?.razorpayMode === 'live' ? 'Razorpay Live' : 'Razorpay Signed Sandbox'}
+                  {billing?.razorpayConfigured ? 'Razorpay Live Gateway' : 'Razorpay Gateway'}
                 </span>
               </span>
             </div>
             <p className="text-[13px] text-[#9A9AA1]">
-              Upgrade your workspace plan and pay securely via UPI QR, UPI ID, Credit/Debit Card,
-              ATM Card, or Netbanking.
+              Authenticated as{' '}
+              <span className="text-[#E4E4E7] font-medium">
+                {realUserEmail || realUserName}
+              </span>
+              . Pay securely via UPI QR, UPI ID, Credit/Debit Card, ATM Card, or Netbanking.
             </p>
           </div>
 
-          {/* Billing Cycle Toggle */}
           <div className="p-1 rounded-xl bg-[#1E1E22] border border-[#2C2C32] inline-flex items-center gap-1">
             {(['monthly', 'annual'] as const).map((c) => (
               <button
@@ -327,7 +410,6 @@ export function BillingView({
           </div>
         </div>
 
-        {/* Success Toast */}
         {successTxn && (
           <div className="rounded-xl bg-emerald-950/30 border border-emerald-700/50 p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -358,7 +440,6 @@ export function BillingView({
           </div>
         )}
 
-        {/* Plans Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {isLoading && plans.length === 0 ? (
             <div className="col-span-3 rounded-xl bg-[#1C1C1F] border border-[#2B2B30] p-6 text-[13px] text-[#9A9AA1]">
@@ -447,7 +528,6 @@ export function BillingView({
           )}
         </div>
 
-        {/* Transaction History */}
         <section className="rounded-2xl bg-[#1A1A1D] border border-[#2B2B30] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#27272C] flex items-center justify-between">
             <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#F4F4F5]">
@@ -461,8 +541,7 @@ export function BillingView({
 
           {transactions.length === 0 ? (
             <div className="p-6 text-[13px] text-[#8A8A93]">
-              No captured payments yet. Choose a paid plan above to test QR, UPI, Card, ATM Card,
-              or Netbanking checkout.
+              No captured payments yet. Select a plan above to pay via Razorpay.
             </div>
           ) : (
             <div className="divide-y divide-[#27272C]">
@@ -505,7 +584,7 @@ export function BillingView({
         </section>
       </div>
 
-      {/* Interactive Razorpay Checkout Modal */}
+      {/* Live Razorpay Checkout Modal */}
       {order && selectedPlan && (
         <div
           role="dialog"
@@ -518,7 +597,6 @@ export function BillingView({
             className="fixed inset-0 bg-black/75 backdrop-blur-sm"
           />
           <div className="relative my-auto w-full max-w-2xl rounded-2xl bg-[#1C1C20] border border-[#2F2F37] shadow-2xl overflow-hidden flex flex-col max-h-[calc(100vh-2rem)]">
-            {/* Checkout Top Bar */}
             <div className="px-5 py-4 bg-[#161619] border-b border-[#2A2A30] flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-lg bg-[#25252B] border border-[#34343C] flex items-center justify-center text-[#F4F4F5]">
@@ -526,7 +604,7 @@ export function BillingView({
                 </div>
                 <div>
                   <h2 className="text-[14.5px] font-semibold text-[#F4F4F5]">
-                    Canvix AI · {order.planName} ({order.billingCycle})
+                    CanvixAI · {order.planName} ({order.billingCycle})
                   </h2>
                   <p className="text-[11.5px] font-mono text-[#8A8A93]">
                     Order {order.orderId} · ₹{order.amountInr.toLocaleString('en-IN')} INR
@@ -546,7 +624,6 @@ export function BillingView({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 flex-1 overflow-y-auto">
-              {/* Left Payment Method Selector */}
               <div className="md:col-span-4 bg-[#17171A] border-b md:border-b-0 md:border-r border-[#2A2A30] p-3 flex md:flex-col gap-1.5 overflow-x-auto">
                 {PAYMENT_TABS.map((tab) => {
                   const Icon = tab.icon;
@@ -572,7 +649,6 @@ export function BillingView({
                 })}
               </div>
 
-              {/* Right Active Method Form */}
               <form
                 onSubmit={handlePayNow}
                 className="md:col-span-8 p-5 flex flex-col justify-between gap-4"
@@ -586,81 +662,57 @@ export function BillingView({
 
                   {method === 'qr' && (
                     <div className="flex flex-col items-center text-center gap-3">
-                      <div className="p-3 rounded-xl bg-white shadow-lg">
-                        <img
-                          src={order.qrDataUrl}
-                          alt="UPI Payment QR Code"
-                          className="w-44 h-44 block"
-                        />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <p className="text-[13px] font-medium text-[#F4F4F5]">
-                          Scan with any UPI app (GPay, PhonePe, Paytm, BHIM)
-                        </p>
-                        <p className="text-[11.5px] text-[#8A8A93]">
-                          Payee: <span className="font-mono text-[#D4D4D8]">canvixai@razorpay</span>{' '}
-                          · ₹{order.amountInr.toLocaleString('en-IN')}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={copyUpiUri}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#232328] border border-[#34343B] text-[11.5px] text-[#D4D4D8] hover:text-white"
-                      >
-                        {copiedUpi ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedUpi ? 'UPI Link Copied' : 'Copy UPI Intent URI'}</span>
-                      </button>
+                      {order.qrDataUrl ? (
+                        <div className="p-3 rounded-xl bg-white shadow-lg">
+                          <img
+                            src={order.qrDataUrl}
+                            alt="UPI Payment QR Code"
+                            className="w-44 h-44 block"
+                          />
+                        </div>
+                      ) : (
+                        <div className="p-4 rounded-xl bg-[#141416] border border-[#28282E] text-[12.5px] text-[#9A9AA1]">
+                          Click &ldquo;Open Razorpay QR Checkout&rdquo; below to generate a live
+                          Razorpay UPI QR code for this order.
+                        </div>
+                      )}
+                      {order.upiUri && (
+                        <button
+                          type="button"
+                          onClick={copyUpiUri}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#232328] border border-[#34343B] text-[11.5px] text-[#D4D4D8] hover:text-white"
+                        >
+                          {copiedUpi ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedUpi ? 'UPI Link Copied' : 'Copy UPI Intent URI'}</span>
+                        </button>
+                      )}
                     </div>
                   )}
 
                   {method === 'upi' && (
                     <div className="flex flex-col gap-3">
-                      <label className="text-[12px] text-[#9A9AA1]">Enter UPI ID / VPA</label>
+                      <label className="text-[12px] text-[#9A9AA1]">Enter Your Real UPI ID</label>
                       <input
                         required
                         value={upiId}
                         onChange={(e) => setUpiId(e.target.value)}
-                        placeholder="username@okaxis"
+                        placeholder="yourname@bankhandle"
                         className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13.5px] font-mono text-[#F4F4F5] focus:outline-none focus:border-[#45454E]"
                       />
-                      <div className="flex flex-wrap gap-1.5">
-                        {['@okaxis', '@ybl', '@oksbi', '@paytm'].map((suffix) => (
-                          <button
-                            key={suffix}
-                            type="button"
-                            onClick={() => {
-                              const handle = (upiId.split('@')[0] || 'praveen').trim();
-                              setUpiId(`${handle}${suffix}`);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-[#232328] border border-[#323239] text-[11px] font-mono text-[#A1A1AA] hover:text-white"
-                          >
-                            {suffix}
-                          </button>
-                        ))}
-                      </div>
                     </div>
                   )}
 
                   {(method === 'card' || method === 'atm') && (
                     <div className="flex flex-col gap-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[12px] font-medium text-[#D4D4D8]">
-                          {method === 'atm'
-                            ? 'ATM / RuPay Debit Card Details'
-                            : 'Credit / Debit Card Details'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={fillSampleVisa}
-                          className="text-[11px] text-[#9A9AA1] hover:text-white underline"
-                        >
-                          Fill Test Card
-                        </button>
-                      </div>
+                      <span className="text-[12px] font-medium text-[#D4D4D8]">
+                        {method === 'atm'
+                          ? 'Real ATM / RuPay Debit Card Details'
+                          : 'Real Credit / Debit Card Details'}
+                      </span>
 
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between text-[11.5px] text-[#8A8A93]">
@@ -674,7 +726,7 @@ export function BillingView({
                           inputMode="numeric"
                           value={cardNumber}
                           onChange={(e) => setCardNumber(formatCardDigits(e.target.value))}
-                          placeholder="4111 1111 1111 1111"
+                          placeholder="Enter 16-digit card number"
                           className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13.5px] font-mono text-[#F4F4F5] focus:outline-none focus:border-[#45454E]"
                         />
                       </div>
@@ -686,7 +738,7 @@ export function BillingView({
                             required
                             value={cardExpiry}
                             onChange={(e) => setCardExpiry(e.target.value.slice(0, 5))}
-                            placeholder="12/29"
+                            placeholder="MM/YY"
                             className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] font-mono text-[#F4F4F5] focus:outline-none"
                           />
                         </div>
@@ -700,7 +752,7 @@ export function BillingView({
                             onChange={(e) =>
                               setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))
                             }
-                            placeholder="123"
+                            placeholder="CVV"
                             className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] font-mono text-[#F4F4F5] focus:outline-none"
                           />
                         </div>
@@ -713,7 +765,7 @@ export function BillingView({
                             required
                             value={cardHolder}
                             onChange={(e) => setCardHolder(e.target.value)}
-                            placeholder="Praveen Ray"
+                            placeholder="Name on card"
                             className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] focus:outline-none"
                           />
                         </div>
@@ -764,7 +816,7 @@ export function BillingView({
                 <div className="pt-3 border-t border-[#2A2A30] flex flex-wrap items-center justify-between gap-3">
                   <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8A8A93]">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>HMAC-SHA256 verified via Razorpay API</span>
+                    <span>Live Razorpay HMAC-SHA256 verification</span>
                   </span>
                   <button
                     type="submit"
@@ -772,9 +824,9 @@ export function BillingView({
                     className="h-9 px-5 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold hover:bg-white disabled:opacity-50 transition-colors"
                   >
                     {processingPayment
-                      ? 'Verifying Payment...'
+                      ? 'Opening Razorpay...'
                       : method === 'qr'
-                        ? `Confirm QR Payment · ₹${order.amountInr.toLocaleString('en-IN')}`
+                        ? `Open Razorpay QR · ₹${order.amountInr.toLocaleString('en-IN')}`
                         : `Pay ₹${order.amountInr.toLocaleString('en-IN')}`}
                   </button>
                 </div>
@@ -790,13 +842,13 @@ export function BillingView({
           role="dialog"
           aria-modal="true"
           aria-label="Payment receipt"
-          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto"
         >
           <div
             onClick={() => setInspectedTxn(null)}
-            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
           />
-          <div className="relative w-full max-w-md rounded-xl bg-[#1C1C20] border border-[#2E2E35] p-5 shadow-2xl flex flex-col gap-4">
+          <div className="relative my-auto w-full max-w-md rounded-xl bg-[#1C1C20] border border-[#2E2E35] p-5 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-[#F4F4F5]">
                 Receipt {inspectedTxn.receiptNumber}

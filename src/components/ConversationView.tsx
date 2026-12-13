@@ -11,6 +11,7 @@ import {
   MoreVertical,
   PanelRight,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface ConversationViewProps {
   onContinueAction: (conversationId: string, turnId: string) => void;
   onCancelAction: (conversationId: string, turnId: string) => void;
   onChangeProfile: (conversationId: string, profile: string) => void;
+  onChangeModel: (conversationId: string, model: string) => void;
   onToggleArchive: (conversationId: string) => void;
   onDeleteConversation: (conversationId: string) => void;
   isStreaming: boolean;
@@ -29,6 +31,12 @@ interface ConversationViewProps {
 }
 
 const PROFILE_OPTIONS = ['Fast iteration', 'Careful review', 'Full autonomy'];
+const GEMINI_MODELS = [
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Lite' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro' },
+];
 
 function renderInlineCodeText(text: string) {
   const parts = text.split(/(`[^`]+`)/g);
@@ -51,10 +59,12 @@ function AssistantTurnBlock({
   turn,
   onContinue,
   onCancel,
+  onSelectSuggestion,
 }: {
   turn: ChatTurn;
   onContinue: () => void;
   onCancel: () => void;
+  onSelectSuggestion: (prompt: string) => void;
 }) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -78,6 +88,11 @@ function AssistantTurnBlock({
             )}
             <Lightbulb className="w-3.5 h-3.5" strokeWidth={1.6} />
             <span>Thinking</span>
+            {turn.modelUsed && (
+              <span className="px-1.5 py-0.5 rounded bg-[#222227] border border-[#303037] font-mono text-[10px] text-[#8A8A93]">
+                {turn.modelUsed}
+              </span>
+            )}
           </button>
           {thinkingOpen && (
             <div className="ml-5 px-3 py-2 rounded-lg bg-[#1D1D20] border border-[#2A2A2F] text-[12.5px] text-[#9A9AA1]">
@@ -133,7 +148,30 @@ function AssistantTurnBlock({
         </div>
       )}
 
-      <p className="text-[#E4E4E7] leading-6">{renderInlineCodeText(turn.content)}</p>
+      <div className="text-[#E4E4E7] leading-6 whitespace-pre-line">
+        {renderInlineCodeText(turn.content)}
+      </div>
+
+      {turn.suggestions && turn.suggestions.length > 0 && (
+        <div className="flex flex-col gap-2 pt-1">
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#8A8A93]">
+            <Sparkles className="w-3 h-3 text-emerald-400" />
+            <span>AI Companion Suggestions</span>
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {turn.suggestions.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => onSelectSuggestion(suggestion)}
+                className="px-2.5 py-1 rounded-lg bg-[#1F1F24] border border-[#2F2F36] text-[12px] text-[#D4D4D8] hover:text-white hover:border-[#45454E] transition-colors text-left"
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {turn.pendingConfirmation && turn.pendingConfirmation.status === 'awaiting' && (
         <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
@@ -176,6 +214,7 @@ export function ConversationView({
   onContinueAction,
   onCancelAction,
   onChangeProfile,
+  onChangeModel,
   onToggleArchive,
   onDeleteConversation,
   isStreaming,
@@ -183,6 +222,7 @@ export function ConversationView({
 }: ConversationViewProps) {
   const [input, setInput] = useState('');
   const [profileOpen, setProfileOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
@@ -218,6 +258,8 @@ export function ConversationView({
   };
 
   const activeFile = conversation.files[selectedFileIndex] ?? conversation.files[0];
+  const activeModelLabel =
+    GEMINI_MODELS.find((m) => m.id === conversation.model)?.label ?? conversation.model;
 
   return (
     <div className="flex-1 h-full flex min-w-0">
@@ -300,6 +342,7 @@ export function ConversationView({
                   turn={turn}
                   onContinue={() => onContinueAction(conversation.id, turn.id)}
                   onCancel={() => onCancelAction(conversation.id, turn.id)}
+                  onSelectSuggestion={(s) => onSendMessage(conversation.id, s)}
                 />
               ),
             )}
@@ -307,7 +350,7 @@ export function ConversationView({
             {isStreaming && (
               <div className="flex items-center gap-2 text-[12.5px] text-[#9A9AA1]">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>Agent is analyzing workspace and preparing response...</span>
+                <span>CanvixAI Companion is querying Gemini and preparing response...</span>
               </div>
             )}
 
@@ -331,12 +374,12 @@ export function ConversationView({
                   handleSend();
                 }
               }}
-              placeholder="What do you want to build?"
+              placeholder="Ask CanvixAI Companion anything..."
               className="w-full bg-transparent text-[13.5px] text-[#EDEDEF] placeholder-[#8A8A93] resize-none focus:outline-none leading-relaxed"
             />
 
             <div className="flex items-center justify-between pt-2">
-              <div className="relative flex items-center gap-2">
+              <div className="relative flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(true)}
@@ -348,10 +391,25 @@ export function ConversationView({
 
                 <button
                   type="button"
-                  onClick={() => setProfileOpen((o) => !o)}
+                  onClick={() => {
+                    setProfileOpen((o) => !o);
+                    setModelOpen(false);
+                  }}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[#9A9AA1] hover:text-[#F4F4F5] hover:bg-[#2A2A2F]"
                 >
                   <span>{conversation.profile}</span>
+                  <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.6} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelOpen((o) => !o);
+                    setProfileOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[#9A9AA1] hover:text-[#F4F4F5] hover:bg-[#2A2A2F]"
+                >
+                  <span>{activeModelLabel}</span>
                   <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.6} />
                 </button>
 
@@ -373,6 +431,29 @@ export function ConversationView({
                       >
                         <span>{prof}</span>
                         {conversation.profile === prof && <Check className="w-3 h-3" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {modelOpen && (
+                  <div className="absolute left-36 bottom-9 w-48 rounded-lg bg-[#232327] border border-[#34343A] shadow-xl py-1 z-30">
+                    {GEMINI_MODELS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeModel(conversation.id, m.id);
+                          setModelOpen(false);
+                        }}
+                        className={`w-full px-3 py-1.5 text-left text-[12px] flex items-center justify-between hover:bg-[#2D2D33] ${
+                          conversation.model === m.id
+                            ? 'text-[#F4F4F5] font-medium'
+                            : 'text-[#A1A1AA]'
+                        }`}
+                      >
+                        <span>{m.label}</span>
+                        {conversation.model === m.id && <Check className="w-3 h-3" />}
                       </button>
                     ))}
                   </div>

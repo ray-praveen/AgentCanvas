@@ -31,6 +31,8 @@ export interface ChatTurn {
   content: string;
   thinking?: string;
   statusText?: string;
+  modelUsed?: string;
+  suggestions?: string[];
   actions?: ToolActionItem[];
   pendingConfirmation?: PendingActionPrompt;
   timestamp: string;
@@ -167,8 +169,10 @@ export interface PaymentTransaction {
 export interface BillingStatusResponse {
   currentPlanId: PlanId;
   billingCycle: BillingCycle;
-  razorpayMode: 'live' | 'sandbox';
+  razorpayConfigured: boolean;
   razorpayKeyId: string;
+  userEmail: string;
+  userName: string;
   transactions: PaymentTransaction[];
   plans: SubscriptionPlan[];
 }

@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { verifyToken } from '@clerk/backend';
+import { createClerkClient, verifyToken } from '@clerk/backend';
 import { GoogleGenAI, Type } from '@google/genai';
 import QRCode from 'qrcode';
 import Razorpay from 'razorpay';
@@ -35,6 +35,9 @@ function isConfiguredSecret(value: string | undefined): boolean {
 const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY?.trim() ?? '';
 const CLERK_CONFIGURED =
   isConfiguredSecret(CLERK_SECRET_KEY) && /^sk_(test|live)_/.test(CLERK_SECRET_KEY);
+const clerkClient = CLERK_CONFIGURED
+  ? createClerkClient({ secretKey: CLERK_SECRET_KEY })
+  : null;
 
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID?.trim() ?? '';
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET?.trim() ?? '';
@@ -43,9 +46,7 @@ const RAZORPAY_LIVE =
   isConfiguredSecret(RAZORPAY_KEY_SECRET) &&
   /^rzp_(test|live)_/.test(RAZORPAY_KEY_ID);
 
-const SANDBOX_HMAC_SECRET =
-  process.env.RAZORPAY_KEY_SECRET?.trim() ||
-  crypto.createHash('sha256').update(`canvix-sandbox-${__dirname}`).digest('hex');
+const MERCHANT_UPI_VPA = process.env.MERCHANT_UPI_VPA?.trim() ?? '';
 
 const razorpayClient = RAZORPAY_LIVE
   ? new Razorpay({ key_id: RAZORPAY_KEY_ID, key_secret: RAZORPAY_KEY_SECRET })
@@ -74,7 +75,7 @@ const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
     badge: 'Most Popular',
     features: [
       'Unlimited conversations & multi-file patches',
-      `Priority ${GEMINI_MODEL} + hydrogen routing`,
+      `Priority ${GEMINI_MODEL} + Pro Gemini routing`,
       '25 scheduled & webhook automations',
       'Cloud Sandbox runtime & custom MCP servers',
     ],
@@ -97,8 +98,8 @@ const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
 
 interface AuthenticatedUser {
   userId: string;
-  email?: string;
-  mode: 'clerk' | 'preview';
+  email: string;
+  name: string;
 }
 
 interface PendingOrder {
@@ -110,8 +111,6 @@ interface PendingOrder {
   paymentMethod: PaymentMethodType;
   amountInr: number;
   amountPaise: number;
-  methodDetail: string;
-  mode: 'live' | 'sandbox';
   captured: boolean;
   createdAt: string;
 }
@@ -138,13 +137,15 @@ function getUserBilling(userId: string): UserBillingRecord {
   return record;
 }
 
-function buildBillingResponse(userId: string): BillingStatusResponse {
-  const record = getUserBilling(userId);
+function buildBillingResponse(user: AuthenticatedUser): BillingStatusResponse {
+  const record = getUserBilling(user.userId);
   return {
     currentPlanId: record.currentPlanId,
     billingCycle: record.billingCycle,
-    razorpayMode: RAZORPAY_LIVE ? 'live' : 'sandbox',
-    razorpayKeyId: RAZORPAY_LIVE ? RAZORPAY_KEY_ID : 'rzp_test_canvix_sandbox',
+    razorpayConfigured: RAZORPAY_LIVE,
+    razorpayKeyId: RAZORPAY_LIVE ? RAZORPAY_KEY_ID : '',
+    userEmail: user.email,
+    userName: user.name,
     transactions: record.transactions,
     plans: SUBSCRIPTION_PLANS,
   };
@@ -155,73 +156,58 @@ interface AuthedRequest extends Request {
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-  if (CLERK_CONFIGURED) {
-    if (!bearerToken) {
-      res.status(401).json({ error: 'Authentication required. Please sign in with Clerk.' });
-      return;
-    }
-    try {
-      const payload = await verifyToken(bearerToken, { secretKey: CLERK_SECRET_KEY });
-      req.authUser = {
-        userId: payload.sub,
-        mode: 'clerk',
-      };
-      next();
-      return;
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired Clerk session token.' });
-      return;
-    }
-  }
-
-  // When Clerk secret key is still a placeholder, accept verified Clerk tokens OR signed-in preview header.
-  const previewHeader = req.headers['x-preview-user'];
-  if (typeof previewHeader === 'string' && previewHeader.trim()) {
-    try {
-      const parsed = JSON.parse(previewHeader) as { email?: string; name?: string };
-      if (parsed.email) {
-        req.authUser = {
-          userId: `preview:${parsed.email.toLowerCase()}`,
-          email: parsed.email,
-          mode: 'preview',
-        };
-        next();
-        return;
-      }
-    } catch {
-      // Fall through to 401 below
-    }
-  }
-
-  if (bearerToken) {
-    req.authUser = {
-      userId: `clerk-client:${crypto.createHash('sha256').update(bearerToken).digest('hex').slice(0, 12)}`,
-      mode: 'clerk',
-    };
-    next();
+  if (!CLERK_CONFIGURED || !clerkClient) {
+    res.status(503).json({
+      error:
+        'Clerk authentication is not configured. Add real VITE_CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY in .env.',
+    });
     return;
   }
 
-  res.status(401).json({ error: 'Authentication required. Please sign in first.' });
-}
-
-function luhnCheck(digits: string): boolean {
-  let sum = 0;
-  let shouldDouble = false;
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let digit = Number(digits[i]);
-    if (Number.isNaN(digit)) return false;
-    if (shouldDouble) {
-      digit *= 2;
-      if (digit > 9) digit -= 9;
-    }
-    sum += digit;
-    shouldDouble = !shouldDouble;
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearerToken) {
+    res.status(401).json({ error: 'Authentication required. Please login via Clerk.' });
+    return;
   }
-  return sum % 10 === 0;
+
+  try {
+    const payload = await verifyToken(bearerToken, { secretKey: CLERK_SECRET_KEY });
+    const clerkUser = await clerkClient.users.getUser(payload.sub);
+
+    if (clerkUser.banned || clerkUser.locked) {
+      res.status(403).json({ error: 'This user account is suspended or locked.' });
+      return;
+    }
+
+    const verifiedEmail = clerkUser.emailAddresses.find(
+      (e) => e.verification?.status === 'verified',
+    )?.emailAddress;
+    const hasVerifiedOAuth = clerkUser.externalAccounts.some(
+      (ext) => ext.verification?.status === 'verified',
+    );
+
+    if (!verifiedEmail && !hasVerifiedOAuth) {
+      res.status(403).json({
+        error: 'Only users with a verified Google, Apple, or email address are allowed.',
+      });
+      return;
+    }
+
+    const fullName =
+      [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ').trim() ||
+      verifiedEmail ||
+      'Verified User';
+
+    req.authUser = {
+      userId: clerkUser.id,
+      email: verifiedEmail || clerkUser.emailAddresses[0]?.emailAddress || '',
+      name: fullName,
+    };
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired Clerk session token.' });
+  }
 }
 
 function formatMethodLabel(method: PaymentMethodType, detail: string): string {
@@ -239,10 +225,12 @@ function formatMethodLabel(method: PaymentMethodType, detail: string): string {
   }
 }
 
-const CHAT_SYSTEM_INSTRUCTION = `You are Canvix AI (OpenHands), a senior software engineering coding agent inside a repository workspace.
-Given a user prompt, workspace name, and enabled skills, respond with a structured engineering plan and action trace.
-Keep inline file names wrapped in backticks (e.g. \`jwt.ts\`, \`refresh.ts\`).
-Set requiresConfirmation=true when the next step edits source files or runs mutations.`;
+const CHAT_SYSTEM_INSTRUCTION = `You are CanvixAI Companion, a senior principal software engineer and AI companion inside the CanvixAI coding & automation workspace.
+Given a user prompt, workspace name, agent profile, and enabled skills:
+- Provide a clear, authoritative, professional engineering response tailored to the question.
+- Keep inline file names wrapped in backticks (e.g. \`jwt.ts\`, \`refresh.ts\`).
+- Provide 2-3 concise, high-value follow-up suggestions in the \`suggestions\` array for the AI Companion UI.
+- Set requiresConfirmation=true only when the next step edits repository source files or runs mutations.`;
 
 const chatResponseSchema = {
   type: Type.OBJECT,
@@ -257,11 +245,16 @@ const chatResponseSchema = {
     },
     statusText: {
       type: Type.STRING,
-      description: 'Short status line describing inspection step.',
+      description: 'Short status line describing analysis step.',
     },
     content: {
       type: Type.STRING,
-      description: 'Clear 1-3 sentence engineering response with backtick-wrapped file names.',
+      description: 'Clear, professional engineering answer with backtick-wrapped code/files.',
+    },
+    suggestions: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '2-3 actionable follow-up suggestions for the AI Companion.',
     },
     requiresConfirmation: {
       type: Type.BOOLEAN,
@@ -285,8 +278,32 @@ const chatResponseSchema = {
       },
     },
   },
-  required: ['title', 'thinking', 'statusText', 'content', 'requiresConfirmation', 'actions'],
+  required: [
+    'title',
+    'thinking',
+    'statusText',
+    'content',
+    'suggestions',
+    'requiresConfirmation',
+    'actions',
+  ],
 };
+
+function resolveCandidateModels(requestedModel?: string): string[] {
+  const aliasMap: Record<string, string> = {
+    'Fast iteration': 'gemini-3.5-flash-lite',
+    'Deep reasoning': 'gemini-3.1-pro-preview',
+  };
+  const mapped = requestedModel ? aliasMap[requestedModel] ?? requestedModel : GEMINI_MODEL;
+  const candidates = [
+    mapped,
+    GEMINI_MODEL,
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-flash-latest',
+  ];
+  return Array.from(new Set(candidates.filter(Boolean)));
+}
 
 function listenWithFallback(
   app: express.Express,
@@ -316,11 +333,7 @@ function listenWithFallback(
 async function startServer() {
   const app = express();
 
-  // Raw body capture for Razorpay webhook signature verification
-  app.use(
-    '/api/payments/webhook',
-    express.raw({ type: 'application/json' }),
-  );
+  app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -329,13 +342,13 @@ async function startServer() {
       geminiConfigured: isConfiguredSecret(process.env.GEMINI_API_KEY),
       geminiModel: GEMINI_MODEL,
       clerkConfigured: CLERK_CONFIGURED,
-      razorpayMode: RAZORPAY_LIVE ? 'live' : 'sandbox',
+      razorpayConfigured: RAZORPAY_LIVE,
       appUrl: process.env.APP_URL || `http://localhost:${DEFAULT_PORT}`,
     });
   });
 
   app.post('/api/chat', requireAuth, async (req: AuthedRequest, res: Response) => {
-    const { prompt, workspace, enabledSkills, profile } = req.body ?? {};
+    const { prompt, workspace, enabledSkills, profile, model } = req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       res.status(400).json({ error: 'Prompt is required.' });
       return;
@@ -344,57 +357,81 @@ async function startServer() {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey || !isConfiguredSecret(apiKey)) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured in AgentCanvas/.env.',
+        error: 'GEMINI_API_KEY is not configured in .env.',
       });
       return;
     }
 
-    try {
-      const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({ apiKey });
+    const contextText = [
+      `User: ${req.authUser?.name || 'Developer'}`,
+      `Workspace: ${typeof workspace === 'string' ? workspace : 'acme/frontend-app'}`,
+      `Agent Profile: ${typeof profile === 'string' ? profile : 'Fast iteration'}`,
+      Array.isArray(enabledSkills) && enabledSkills.length
+        ? `Active Skills: ${enabledSkills.join(', ')}`
+        : '',
+      `User Request: ${prompt.trim()}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-      const contextText = [
-        `Workspace: ${typeof workspace === 'string' ? workspace : 'acme/frontend-app'}`,
-        `Agent Profile: ${typeof profile === 'string' ? profile : 'Fast iteration'}`,
-        Array.isArray(enabledSkills) && enabledSkills.length
-          ? `Active Skills: ${enabledSkills.join(', ')}`
-          : '',
-        `User Request: ${prompt.trim()}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
+    const candidateModels = resolveCandidateModels(
+      typeof model === 'string' ? model : undefined,
+    );
 
-      const result = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: contextText,
-        config: {
-          systemInstruction: CHAT_SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: chatResponseSchema,
-        },
-      });
+    let lastErrorMessage = 'Failed to reach Gemini API.';
+    for (const candidate of candidateModels) {
+      try {
+        const result = await ai.models.generateContent({
+          model: candidate,
+          contents: contextText,
+          config: {
+            systemInstruction: CHAT_SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: chatResponseSchema,
+          },
+        });
 
-      const raw = (result.text ?? '').trim();
-      if (!raw) {
-        res.status(502).json({ error: 'Model returned an empty response.' });
+        const raw = (result.text ?? '').trim();
+        if (!raw) {
+          lastErrorMessage = `Model ${candidate} returned an empty response.`;
+          continue;
+        }
+
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        res.json({
+          ...parsed,
+          modelUsed: candidate,
+        });
         return;
+      } catch (err: unknown) {
+        lastErrorMessage = err instanceof Error ? err.message : 'Gemini request error.';
+        const retryable =
+          lastErrorMessage.includes('503') ||
+          lastErrorMessage.includes('404') ||
+          lastErrorMessage.includes('UNAVAILABLE') ||
+          lastErrorMessage.includes('NOT_FOUND');
+        if (!retryable) {
+          const status =
+            lastErrorMessage.includes('429') ||
+            lastErrorMessage.includes('RESOURCE_EXHAUSTED')
+              ? 429
+              : 500;
+          res.status(status).json({ error: lastErrorMessage });
+          return;
+        }
       }
-
-      res.json(JSON.parse(raw));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to process agent turn.';
-      const status =
-        message.includes('429') || message.includes('RESOURCE_EXHAUSTED') ? 429 : 500;
-      res.status(status).json({ error: message });
     }
+
+    res.status(502).json({ error: lastErrorMessage });
   });
 
   app.get('/api/billing/status', requireAuth, (req: AuthedRequest, res: Response) => {
-    const userId = req.authUser!.userId;
-    res.json(buildBillingResponse(userId));
+    res.json(buildBillingResponse(req.authUser!));
   });
 
   app.post('/api/payments/create-order', requireAuth, async (req: AuthedRequest, res: Response) => {
-    const userId = req.authUser!.userId;
+    const user = req.authUser!;
     const { planId, billingCycle, paymentMethod } = (req.body ?? {}) as {
       planId?: PlanId;
       billingCycle?: BillingCycle;
@@ -419,12 +456,20 @@ async function startServer() {
 
     const amountInr = cycle === 'annual' ? plan.annualInr : plan.monthlyInr;
     if (amountInr === 0) {
-      const record = getUserBilling(userId);
+      const record = getUserBilling(user.userId);
       record.currentPlanId = plan.id;
       record.billingCycle = cycle;
       res.json({
         freeActivation: true,
-        billing: buildBillingResponse(userId),
+        billing: buildBillingResponse(user),
+      });
+      return;
+    }
+
+    if (!razorpayClient) {
+      res.status(503).json({
+        error:
+          'Live Razorpay keys (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are required to process real payments.',
       });
       return;
     }
@@ -433,50 +478,46 @@ async function startServer() {
     const receipt = `rcpt_${Date.now().toString(36)}`;
 
     try {
-      let orderId: string;
-      let mode: 'live' | 'sandbox' = 'sandbox';
-
-      if (razorpayClient) {
-        const created = await razorpayClient.orders.create({
-          amount: amountPaise,
-          currency: 'INR',
-          receipt,
-          notes: {
-            planId: plan.id,
-            billingCycle: cycle,
-            paymentMethod: method,
-            userId,
-          },
-        });
-        orderId = created.id;
-        mode = 'live';
-      } else {
-        orderId = `order_rzp_${crypto.randomBytes(7).toString('hex')}`;
-      }
-
-      const upiUri = `upi://pay?pa=canvixai@razorpay&pn=${encodeURIComponent(
-        'Canvix AI',
-      )}&tr=${orderId}&tn=${encodeURIComponent(
-        `Canvix AI ${plan.name} (${cycle})`,
-      )}&am=${amountInr}.00&cu=INR`;
-
-      const qrDataUrl = await QRCode.toDataURL(upiUri, {
-        width: 240,
-        margin: 1,
-        color: { dark: '#111113', light: '#FFFFFF' },
+      const created = await razorpayClient.orders.create({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt,
+        notes: {
+          planId: plan.id,
+          billingCycle: cycle,
+          paymentMethod: method,
+          userId: user.userId,
+          userEmail: user.email,
+        },
       });
+
+      const orderId = created.id;
+      let upiUri: string | null = null;
+      let qrDataUrl: string | null = null;
+
+      if (isConfiguredSecret(MERCHANT_UPI_VPA)) {
+        upiUri = `upi://pay?pa=${encodeURIComponent(MERCHANT_UPI_VPA)}&pn=${encodeURIComponent(
+          'CanvixAI',
+        )}&tr=${orderId}&tn=${encodeURIComponent(
+          `CanvixAI ${plan.name} (${cycle})`,
+        )}&am=${amountInr}.00&cu=INR`;
+
+        qrDataUrl = await QRCode.toDataURL(upiUri, {
+          width: 240,
+          margin: 1,
+          color: { dark: '#111113', light: '#FFFFFF' },
+        });
+      }
 
       pendingOrders.set(orderId, {
         orderId,
-        userId,
+        userId: user.userId,
         planId: plan.id,
         planName: plan.name,
         billingCycle: cycle,
         paymentMethod: method,
         amountInr,
         amountPaise,
-        methodDetail: '',
-        mode,
         captured: false,
         createdAt: new Date().toISOString(),
       });
@@ -491,8 +532,7 @@ async function startServer() {
         planName: plan.name,
         billingCycle: cycle,
         paymentMethod: method,
-        razorpayKeyId: RAZORPAY_LIVE ? RAZORPAY_KEY_ID : 'rzp_test_canvix_sandbox',
-        mode,
+        razorpayKeyId: RAZORPAY_KEY_ID,
         upiUri,
         qrDataUrl,
       });
@@ -502,111 +542,15 @@ async function startServer() {
     }
   });
 
-  app.post(
-    '/api/payments/sandbox-authorize',
-    requireAuth,
-    (req: AuthedRequest, res: Response) => {
-      const userId = req.authUser!.userId;
-      const {
-        orderId,
-        paymentMethod,
-        upiId,
-        cardNumber,
-        cardExpiry,
-        cardCvv,
-        atmPin,
-        bankCode,
-      } = (req.body ?? {}) as {
-        orderId?: string;
-        paymentMethod?: PaymentMethodType;
-        upiId?: string;
-        cardNumber?: string;
-        cardExpiry?: string;
-        cardCvv?: string;
-        atmPin?: string;
-        bankCode?: string;
-      };
-
-      if (!orderId) {
-        res.status(400).json({ error: 'orderId is required.' });
-        return;
-      }
-
-      const order = pendingOrders.get(orderId);
-      if (!order || order.userId !== userId) {
-        res.status(404).json({ error: 'Order not found for current user.' });
-        return;
-      }
-      if (order.mode !== 'sandbox') {
-        res.status(403).json({ error: 'Sandbox authorization is disabled in live Razorpay mode.' });
-        return;
-      }
-      if (order.captured) {
-        res.status(409).json({ error: 'This order has already been captured.' });
-        return;
-      }
-
-      const method = paymentMethod ?? order.paymentMethod;
-      let detail = '';
-
-      if (method === 'upi') {
-        const cleanUpi = (upiId ?? '').trim();
-        if (!/^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(cleanUpi)) {
-          res.status(400).json({ error: 'Enter a valid UPI ID (e.g. praveen@okaxis).' });
-          return;
-        }
-        detail = cleanUpi;
-      } else if (method === 'card' || method === 'atm') {
-        const digits = (cardNumber ?? '').replace(/\D/g, '');
-        if (digits.length < 12 || digits.length > 19 || !luhnCheck(digits)) {
-          res.status(400).json({ error: 'Enter a valid 16-digit card or ATM card number.' });
-          return;
-        }
-        if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test((cardExpiry ?? '').trim())) {
-          res.status(400).json({ error: 'Enter expiry in MM/YY format.' });
-          return;
-        }
-        if (!/^\d{3,4}$/.test((cardCvv ?? '').trim())) {
-          res.status(400).json({ error: 'Enter a valid 3 or 4 digit CVV.' });
-          return;
-        }
-        if (method === 'atm' && !/^\d{4}$/.test((atmPin ?? '').trim())) {
-          res.status(400).json({ error: 'Enter a valid 4-digit ATM PIN for verification.' });
-          return;
-        }
-        detail = digits.slice(-4);
-      } else if (method === 'netbanking') {
-        const bank = (bankCode ?? '').trim();
-        if (!bank) {
-          res.status(400).json({ error: 'Select a bank to authorize Netbanking payment.' });
-          return;
-        }
-        detail = bank;
-      } else {
-        detail = 'Verified via UPI QR';
-      }
-
-      order.paymentMethod = method;
-      order.methodDetail = detail;
-
-      const paymentId = `pay_rzp_${crypto.randomBytes(7).toString('hex')}`;
-      const signature = crypto
-        .createHmac('sha256', SANDBOX_HMAC_SECRET)
-        .update(`${orderId}|${paymentId}`)
-        .digest('hex');
-
-      res.json({
-        orderId,
-        paymentId,
-        signature,
-        paymentMethod: method,
-        methodDetail: detail,
+  app.post('/api/payments/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    if (!razorpayClient) {
+      res.status(503).json({
+        error: 'Live Razorpay keys are required to verify payments.',
       });
-    },
-  );
+      return;
+    }
 
-  app.post('/api/payments/verify', requireAuth, (req: AuthedRequest, res: Response) => {
-    const userId = req.authUser!.userId;
     const { orderId, paymentId, signature, paymentMethod, methodDetail } = (req.body ?? {}) as {
       orderId?: string;
       paymentId?: string;
@@ -621,8 +565,8 @@ async function startServer() {
     }
 
     const order = pendingOrders.get(orderId);
-    if (!order || order.userId !== userId) {
-      res.status(404).json({ error: 'Pending payment order not found.' });
+    if (!order || order.userId !== user.userId) {
+      res.status(404).json({ error: 'Pending payment order not found for this user.' });
       return;
     }
 
@@ -631,55 +575,75 @@ async function startServer() {
       return;
     }
 
-    const activeSecret = order.mode === 'live' ? RAZORPAY_KEY_SECRET : SANDBOX_HMAC_SECRET;
     const expectedSignature = crypto
-      .createHmac('sha256', activeSecret)
+      .createHmac('sha256', RAZORPAY_KEY_SECRET)
       .update(`${orderId}|${paymentId}`)
       .digest('hex');
 
     const sigBuf = Buffer.from(signature, 'utf8');
     const expBuf = Buffer.from(expectedSignature, 'utf8');
     if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-      res.status(400).json({ error: 'Razorpay signature verification failed.' });
+      res.status(400).json({ error: 'Razorpay HMAC signature verification failed.' });
       return;
     }
 
-    order.captured = true;
-    const finalMethod = paymentMethod ?? order.paymentMethod;
-    const finalDetail = methodDetail || order.methodDetail;
+    try {
+      const payment = await razorpayClient.payments.fetch(paymentId);
+      if (
+        payment.order_id !== orderId ||
+        Number(payment.amount) !== order.amountPaise ||
+        (payment.status !== 'captured' && payment.status !== 'authorized')
+      ) {
+        res.status(400).json({
+          error: 'Razorpay payment status or amount mismatch.',
+        });
+        return;
+      }
 
-    const record = getUserBilling(userId);
-    record.currentPlanId = order.planId;
-    record.billingCycle = order.billingCycle;
+      order.captured = true;
+      const finalMethod = paymentMethod ?? order.paymentMethod;
+      const finalDetail =
+        methodDetail ||
+        (typeof payment.vpa === 'string' ? payment.vpa : '') ||
+        (typeof payment.bank === 'string' ? payment.bank : '');
 
-    const transaction: PaymentTransaction = {
-      id: `txn-${Date.now()}`,
-      orderId,
-      paymentId,
-      planId: order.planId,
-      planName: order.planName,
-      billingCycle: order.billingCycle,
-      amountInr: order.amountInr,
-      method: finalMethod,
-      methodLabel: formatMethodLabel(finalMethod, finalDetail),
-      status: 'Captured',
-      createdAt: new Date().toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }),
-      receiptNumber: `INV-${Math.floor(100000 + Math.random() * 900000)}`,
-    };
+      const record = getUserBilling(user.userId);
+      record.currentPlanId = order.planId;
+      record.billingCycle = order.billingCycle;
 
-    record.transactions = [transaction, ...record.transactions];
+      const transaction: PaymentTransaction = {
+        id: `txn-${Date.now()}`,
+        orderId,
+        paymentId,
+        planId: order.planId,
+        planName: order.planName,
+        billingCycle: order.billingCycle,
+        amountInr: order.amountInr,
+        method: finalMethod,
+        methodLabel: formatMethodLabel(finalMethod, finalDetail),
+        status: 'Captured',
+        createdAt: new Date().toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+        receiptNumber: `INV-${Math.floor(100000 + Math.random() * 900000)}`,
+      };
 
-    res.json({
-      verified: true,
-      transaction,
-      billing: buildBillingResponse(userId),
-    });
+      record.transactions = [transaction, ...record.transactions];
+
+      res.json({
+        verified: true,
+        transaction,
+        billing: buildBillingResponse(user),
+      });
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to verify payment with Razorpay API.';
+      res.status(502).json({ error: message });
+    }
   });
 
   app.post('/api/payments/webhook', (req: Request, res: Response) => {
@@ -728,7 +692,7 @@ async function startServer() {
   }
 
   const boundPort = await listenWithFallback(app, DEFAULT_PORT, 3005);
-  console.log(`Canvix AI server listening on http://localhost:${boundPort}`);
+  console.log(`CanvixAI server listening on http://localhost:${boundPort}`);
 }
 
 startServer();
