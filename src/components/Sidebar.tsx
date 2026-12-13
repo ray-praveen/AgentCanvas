@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cog,
+  CreditCard,
   FolderPlus,
   Layers,
   ListFilter,
@@ -13,7 +14,7 @@ import {
   Plus,
   Settings,
 } from 'lucide-react';
-import type { ActivePage, Conversation } from '../types/workspace';
+import type { ActivePage, Conversation, PlanId } from '../types/workspace';
 import type { LocalPreviewUser } from './AuthGate';
 import { OpenHandsLogo } from './Icons';
 
@@ -28,11 +29,26 @@ interface SidebarProps {
   clerkEnabled: boolean;
   previewUser?: LocalPreviewUser | null;
   onPreviewSignOut?: () => void;
+  currentPlanId: PlanId;
 }
 
 const RUNTIME_OPTIONS = ['Local', 'Remote (localhost:3020)', 'Cloud Sandbox'];
 
-function ClerkAccountRow({ collapsed }: { collapsed: boolean }) {
+const PLAN_LABELS: Record<PlanId, string> = {
+  starter: 'Starter',
+  pro: 'Pro',
+  team: 'Team',
+};
+
+function ClerkAccountRow({
+  collapsed,
+  currentPlanId,
+  onOpenBilling,
+}: {
+  collapsed: boolean;
+  currentPlanId: PlanId;
+  onOpenBilling: () => void;
+}) {
   const { user } = useUser();
   const { signOut } = useClerk();
   const displayName =
@@ -51,7 +67,18 @@ function ClerkAccountRow({ collapsed }: { collapsed: boolean }) {
         />
         {!collapsed && (
           <div className="flex flex-col min-w-0">
-            <span className="text-[12px] font-medium text-[#F4F4F5] truncate">{displayName}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[12px] font-medium text-[#F4F4F5] truncate">
+                {displayName}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="px-1.5 py-0.5 rounded bg-[#242429] border border-[#34343B] text-[9.5px] font-medium text-[#D4D4D8] hover:text-white shrink-0"
+              >
+                {PLAN_LABELS[currentPlanId]}
+              </button>
+            </div>
             {email && <span className="text-[10.5px] text-[#71717A] truncate">{email}</span>}
           </div>
         )}
@@ -75,10 +102,14 @@ function PreviewAccountRow({
   collapsed,
   user,
   onSignOut,
+  currentPlanId,
+  onOpenBilling,
 }: {
   collapsed: boolean;
   user: LocalPreviewUser;
   onSignOut: () => void;
+  currentPlanId: PlanId;
+  onOpenBilling: () => void;
 }) {
   const initial = (user.name.trim()[0] || user.email.trim()[0] || 'U').toUpperCase();
 
@@ -90,7 +121,18 @@ function PreviewAccountRow({
         </span>
         {!collapsed && (
           <div className="flex flex-col min-w-0">
-            <span className="text-[12px] font-medium text-[#F4F4F5] truncate">{user.name}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[12px] font-medium text-[#F4F4F5] truncate">
+                {user.name}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="px-1.5 py-0.5 rounded bg-[#242429] border border-[#34343B] text-[9.5px] font-medium text-[#D4D4D8] hover:text-white shrink-0"
+              >
+                {PLAN_LABELS[currentPlanId]}
+              </button>
+            </div>
             <span className="text-[10.5px] text-[#71717A] truncate">{user.email}</span>
           </div>
         )}
@@ -121,6 +163,7 @@ export function Sidebar({
   clerkEnabled,
   previewUser,
   onPreviewSignOut,
+  currentPlanId,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [filterMode, setFilterMode] = useState<'all' | 'active' | 'archived'>('all');
@@ -160,7 +203,7 @@ export function Sidebar({
             type="button"
             onClick={() => onNavigate({ type: 'home' })}
             className="inline-flex items-center gap-2 text-[#F4F4F5] hover:opacity-90 focus-visible:outline-none"
-            title="OpenHands Home"
+            title="Canvix AI Home"
           >
             <OpenHandsLogo className="w-6 h-6 text-[#F4F4F5]" />
           </button>
@@ -208,6 +251,23 @@ export function Sidebar({
           >
             <Cog className="w-4 h-4 shrink-0" strokeWidth={1.6} />
             {!collapsed && <span className="truncate">Automate</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate({ type: 'billing' })}
+            className={navButtonClass(activePage.type === 'billing')}
+            title="Billing & Plans"
+          >
+            <CreditCard className="w-4 h-4 shrink-0" strokeWidth={1.6} />
+            {!collapsed && (
+              <span className="flex-1 flex items-center justify-between truncate">
+                <span>Billing &amp; Plans</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#222227] border border-[#32323A] text-[10px] text-[#A1A1AA]">
+                  {PLAN_LABELS[currentPlanId]}
+                </span>
+              </span>
+            )}
           </button>
         </nav>
 
@@ -336,7 +396,11 @@ export function Sidebar({
         </div>
 
         {clerkEnabled ? (
-          <ClerkAccountRow collapsed={collapsed} />
+          <ClerkAccountRow
+            collapsed={collapsed}
+            currentPlanId={currentPlanId}
+            onOpenBilling={() => onNavigate({ type: 'billing' })}
+          />
         ) : (
           previewUser &&
           onPreviewSignOut && (
@@ -344,6 +408,8 @@ export function Sidebar({
               collapsed={collapsed}
               user={previewUser}
               onSignOut={onPreviewSignOut}
+              currentPlanId={currentPlanId}
+              onOpenBilling={() => onNavigate({ type: 'billing' })}
             />
           )
         )}

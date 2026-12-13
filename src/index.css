@@ -33,3 +33,16 @@
 *::-webkit-scrollbar-thumb:hover {
   background-color: #3f3f46;
 }
+
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.page-enter {
+  animation: pageEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

@@ -121,7 +121,7 @@ export function SettingsModal({
 
       <div className="p-3 rounded-lg bg-[#141416] border border-[#28282E] text-[12px] text-[#9A9AA1]">
         AI agent chat routing is connected to{' '}
-        <span className="font-mono text-[#E4E4E7]">gemini-4-hydrogen</span> via server-side API
+        <span className="font-mono text-[#E4E4E7]">gemini-3.8-flash</span> via server-side API
         route.
       </div>
 

@@ -11,7 +11,7 @@ interface HomeViewProps {
 }
 
 const MODEL_OPTIONS = [
-  { id: 'gemini-4-hydrogen', label: 'Model', menuLabel: 'gemini-4-hydrogen (Default)' },
+  { id: 'gemini-3.8-flash', label: 'Model', menuLabel: 'gemini-3.8-flash (Default)' },
   { id: 'Fast iteration', label: 'Fast iteration', menuLabel: 'Fast iteration' },
   { id: 'Deep reasoning', label: 'Deep reasoning', menuLabel: 'Deep reasoning' },
 ];

@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut } from '@clerk/clerk-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ClerkLoaded, ClerkLoading, SignedIn, SignedOut, useAuth } from '@clerk/clerk-react';
 import type {
   ActivePage,
   AutomationItem,
+  BillingStatusResponse,
   Conversation,
   McpServerItem,
   McpTransport,
@@ -27,6 +28,7 @@ import { AutomationDetailView } from './components/AutomationDetailView';
 import { CustomizeLayout } from './components/CustomizeLayout';
 import { SkillsView } from './components/SkillsView';
 import { McpView } from './components/McpView';
+import { BillingView } from './components/BillingView';
 import {
   AddAutomationModal,
   AddMcpServerModal,
@@ -40,12 +42,14 @@ interface WorkspaceShellProps {
   clerkEnabled: boolean;
   previewUser?: LocalPreviewUser | null;
   onPreviewSignOut?: () => void;
+  getAuthToken?: () => Promise<string | null>;
 }
 
 function WorkspaceShell({
   clerkEnabled,
   previewUser,
   onPreviewSignOut,
+  getAuthToken,
 }: WorkspaceShellProps) {
   const [activePage, setActivePage] = useState<ActivePage>({ type: 'home' });
   const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
@@ -54,11 +58,14 @@ function WorkspaceShell({
   const [mcpServers, setMcpServers] = useState<McpServerItem[]>(INITIAL_MCP_SERVERS);
 
   const [selectedWorkspace, setSelectedWorkspace] = useState('acme/frontend-app');
-  const [selectedModel, setSelectedModel] = useState('gemini-4-hydrogen');
+  const [selectedModel, setSelectedModel] = useState('gemini-3.8-flash');
   const [runtimeTarget, setRuntimeTarget] = useState('Local');
 
   const [isStreaming, setIsStreaming] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+
+  const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
+  const [billingLoading, setBillingLoading] = useState(false);
 
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -68,6 +75,42 @@ function WorkspaceShell({
   const [addMcpOpen, setAddMcpOpen] = useState(false);
 
   const inspectedSkill = skills.find((s) => s.id === inspectedSkillId) ?? null;
+
+  const authedFetch = useCallback(
+    async (url: string, options: RequestInit = {}) => {
+      const headers = new Headers(options.headers);
+      if (getAuthToken) {
+        const token = await getAuthToken();
+        if (token) headers.set('Authorization', `Bearer ${token}`);
+      } else if (previewUser) {
+        headers.set('x-preview-user', JSON.stringify(previewUser));
+      }
+      return fetch(url, { ...options, headers });
+    },
+    [getAuthToken, previewUser],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const loadBilling = async () => {
+      setBillingLoading(true);
+      try {
+        const res = await authedFetch('/api/billing/status');
+        if (res.ok && active) {
+          const data = (await res.json()) as BillingStatusResponse;
+          setBilling(data);
+        }
+      } catch {
+        // Non-blocking on initial mount
+      } finally {
+        if (active) setBillingLoading(false);
+      }
+    };
+    loadBilling();
+    return () => {
+      active = false;
+    };
+  }, [authedFetch]);
 
   const callAgentChat = async (
     convId: string,
@@ -80,7 +123,7 @@ function WorkspaceShell({
     const enabledSkills = skills.filter((s) => s.enabled).map((s) => s.name);
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await authedFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -400,8 +443,15 @@ function WorkspaceShell({
       ? automations.find((a) => a.id === activePage.automationId) ?? automations[0]
       : null;
 
+  const pageTransitionKey =
+    activePage.type === 'conversation'
+      ? `conv-${activePage.conversationId}`
+      : activePage.type === 'automation-detail'
+        ? `auto-${activePage.automationId}`
+        : activePage.type;
+
   return (
-    <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex overflow-hidden">
+    <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex overflow-hidden page-enter">
       <Sidebar
         conversations={conversations}
         activePage={activePage}
@@ -416,9 +466,13 @@ function WorkspaceShell({
         clerkEnabled={clerkEnabled}
         previewUser={previewUser}
         onPreviewSignOut={onPreviewSignOut}
+        currentPlanId={billing?.currentPlanId ?? 'starter'}
       />
 
-      <main className="flex-1 h-full flex flex-col min-w-0 bg-[#18181A] overflow-hidden">
+      <main
+        key={pageTransitionKey}
+        className="flex-1 h-full flex flex-col min-w-0 bg-[#18181A] overflow-hidden page-enter"
+      >
         {activePage.type === 'home' && (
           <HomeView
             selectedWorkspace={selectedWorkspace}
@@ -527,6 +581,15 @@ function WorkspaceShell({
             )}
           </CustomizeLayout>
         )}
+
+        {activePage.type === 'billing' && (
+          <BillingView
+            billing={billing}
+            isLoading={billingLoading}
+            authedFetch={authedFetch}
+            onBillingUpdated={setBilling}
+          />
+        )}
       </main>
 
       <WorkspacePickerModal
@@ -619,6 +682,11 @@ function WorkspaceShell({
   );
 }
 
+function ClerkAuthenticatedWorkspace() {
+  const { getToken } = useAuth();
+  return <WorkspaceShell clerkEnabled getAuthToken={getToken} />;
+}
+
 export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
   const [previewUser, setPreviewUser] = useState<LocalPreviewUser | null>(null);
 
@@ -649,7 +717,7 @@ export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
           <AuthGate clerkEnabled />
         </SignedOut>
         <SignedIn>
-          <WorkspaceShell clerkEnabled />
+          <ClerkAuthenticatedWorkspace />
         </SignedIn>
       </ClerkLoaded>
     </>

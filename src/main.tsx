@@ -4,8 +4,21 @@ import { ClerkProvider } from '@clerk/clerk-react';
 import App from './App.tsx';
 import './index.css';
 
+function isRealClerkPublishableKey(rawKey: string): boolean {
+  const key = rawKey.trim();
+  if (!key || /YOUR_|PLACEHOLDER|EXAMPLE/i.test(key)) return false;
+  const match = /^pk_(test|live)_([A-Za-z0-9+/=_-]+)$/.exec(key);
+  if (!match) return false;
+  try {
+    const decoded = atob(match[2].replace(/-/g, '+').replace(/_/g, '/'));
+    return decoded.includes('.') && decoded.endsWith('$');
+  } catch {
+    return false;
+  }
+}
+
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim() ?? '';
-const isValidClerkKey = /^pk_(test|live)_[A-Za-z0-9+/=_-]+$/.test(clerkPubKey);
+const isValidClerkKey = isRealClerkPublishableKey(clerkPubKey);
 
 const clerkAppearance = {
   variables: {

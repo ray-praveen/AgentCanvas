@@ -4,7 +4,8 @@ export type ActivePage =
   | { type: 'automations' }
   | { type: 'automation-detail'; automationId: string }
   | { type: 'skills' }
-  | { type: 'mcp' };
+  | { type: 'mcp' }
+  | { type: 'billing' };
 
 export type ConversationStatus = 'active' | 'idle' | 'archived';
 
@@ -132,4 +133,42 @@ export interface McpServerItem {
   description: string;
   installed: boolean;
   brand: BrandKind;
+}
+
+export type PlanId = 'starter' | 'pro' | 'team';
+export type BillingCycle = 'monthly' | 'annual';
+export type PaymentMethodType = 'qr' | 'upi' | 'card' | 'atm' | 'netbanking';
+
+export interface SubscriptionPlan {
+  id: PlanId;
+  name: string;
+  tagline: string;
+  monthlyInr: number;
+  annualInr: number;
+  badge?: string;
+  features: string[];
+}
+
+export interface PaymentTransaction {
+  id: string;
+  orderId: string;
+  paymentId: string;
+  planId: PlanId;
+  planName: string;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  method: PaymentMethodType;
+  methodLabel: string;
+  status: 'Captured' | 'Refunded';
+  createdAt: string;
+  receiptNumber: string;
+}
+
+export interface BillingStatusResponse {
+  currentPlanId: PlanId;
+  billingCycle: BillingCycle;
+  razorpayMode: 'live' | 'sandbox';
+  razorpayKeyId: string;
+  transactions: PaymentTransaction[];
+  plans: SubscriptionPlan[];
 }
