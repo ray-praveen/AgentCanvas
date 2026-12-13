@@ -14,3 +14,11 @@ build/
 
 # Vercel
 .vercel/
+
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+.vercel/
