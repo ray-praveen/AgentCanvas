@@ -77,7 +77,9 @@ function ClerkAuthCard({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
-  const [pendingVerification, setPendingVerification] = useState(false);
+  const [pendingVerification, setPendingVerification] = useState<'sign-up' | 'sign-in' | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,6 +123,19 @@ function ClerkAuthCard({
         });
         if (result.status === 'complete' && result.createdSessionId) {
           await setSignInActive({ session: result.createdSessionId });
+        } else if (result.status === 'needs_first_factor') {
+          const emailFactor = result.supportedFirstFactors?.find(
+            (f) => f.strategy === 'email_code',
+          );
+          if (emailFactor && 'emailAddressId' in emailFactor) {
+            await signIn.prepareFirstFactor({
+              strategy: 'email_code',
+              emailAddressId: emailFactor.emailAddressId,
+            });
+            setPendingVerification('sign-in');
+          } else {
+            setError('Additional verification is required to complete sign-in.');
+          }
         } else {
           setError('Additional verification is required to complete sign-in.');
         }
@@ -162,7 +177,7 @@ function ClerkAuthCard({
       }
 
       await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
-      setPendingVerification(true);
+      setPendingVerification('sign-up');
     } catch (err: unknown) {
       const msg =
         (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
@@ -176,10 +191,24 @@ function ClerkAuthCard({
 
   const handleVerifyEmailCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!signUpLoaded || !signUp) return;
     setError(null);
     setSubmitting(true);
     try {
+      if (pendingVerification === 'sign-in') {
+        if (!signInLoaded || !signIn) return;
+        const result = await signIn.attemptFirstFactor({
+          strategy: 'email_code',
+          code: verificationCode.trim(),
+        });
+        if (result.status === 'complete' && result.createdSessionId) {
+          await setSignInActive({ session: result.createdSessionId });
+        } else {
+          setError('Verification incomplete. Check the 6-digit code sent to your email.');
+        }
+        return;
+      }
+
+      if (!signUpLoaded || !signUp) return;
       const result = await signUp.attemptEmailAddressVerification({
         code: verificationCode.trim(),
       });
