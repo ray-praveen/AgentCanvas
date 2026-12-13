@@ -38,8 +38,8 @@ const GEMINI_MODELS = [
   { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro' },
 ];
 
-function renderInlineCodeText(text: string) {
-  const parts = text.split(/(`[^`]+`)/g);
+function renderInlineFormatting(text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
@@ -51,8 +51,78 @@ function renderInlineCodeText(text: string) {
         </code>
       );
     }
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#F4F4F5]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
     return <span key={idx}>{part}</span>;
   });
+}
+
+function RichMarkdownContent({ content }: { content: string }) {
+  const blocks = content.split(/(```[\s\S]*?```)/g);
+
+  return (
+    <div className="flex flex-col gap-2.5 text-[13.5px] leading-6 text-[#E4E4E7]">
+      {blocks.map((block, bIdx) => {
+        if (block.startsWith('```') && block.endsWith('```')) {
+          const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
+          return (
+            <pre
+              key={bIdx}
+              className="p-3.5 rounded-xl bg-[#141416] border border-[#2B2B32] font-mono text-[12px] leading-relaxed text-[#D4D4D8] overflow-x-auto"
+            >
+              <code>{inner.trim()}</code>
+            </pre>
+          );
+        }
+
+        const lines = block.split('\n');
+        return lines.map((line, lIdx) => {
+          const trimmed = line.trim();
+          if (!trimmed) return null;
+
+          if (trimmed.startsWith('### ')) {
+            return (
+              <h4 key={`${bIdx}-${lIdx}`} className="font-display text-[14.5px] font-semibold text-[#F4F4F5] pt-1">
+                {renderInlineFormatting(trimmed.slice(4))}
+              </h4>
+            );
+          }
+          if (trimmed.startsWith('## ')) {
+            return (
+              <h3 key={`${bIdx}-${lIdx}`} className="font-display text-[15.5px] font-semibold text-[#F4F4F5] pt-1">
+                {renderInlineFormatting(trimmed.slice(3))}
+              </h3>
+            );
+          }
+          if (/^[-*]\s+/.test(trimmed)) {
+            return (
+              <div key={`${bIdx}-${lIdx}`} className="flex items-start gap-2 pl-2">
+                <span className="text-[#8A8A93] mt-0.5">•</span>
+                <span>{renderInlineFormatting(trimmed.replace(/^[-*]\s+/, ''))}</span>
+              </div>
+            );
+          }
+          const numMatch = /^(\d+\.)\s+(.*)$/.exec(trimmed);
+          if (numMatch) {
+            return (
+              <div key={`${bIdx}-${lIdx}`} className="flex items-start gap-2 pl-2">
+                <span className="font-mono text-[12px] text-[#9A9AA1] mt-0.5 shrink-0">
+                  {numMatch[1]}
+                </span>
+                <span>{renderInlineFormatting(numMatch[2])}</span>
+              </div>
+            );
+          }
+          return <p key={`${bIdx}-${lIdx}`}>{renderInlineFormatting(trimmed)}</p>;
+        });
+      })}
+    </div>
+  );
 }
 
 function AssistantTurnBlock({
@@ -102,7 +172,7 @@ function AssistantTurnBlock({
         </div>
       )}
 
-      {turn.statusText && <p className="text-[#E4E4E7]">{turn.statusText}</p>}
+      {turn.statusText && <p className="text-[12.5px] text-[#9A9AA1]">{turn.statusText}</p>}
 
       {actions.length > 0 && (
         <div className="flex flex-col gap-1.5">
@@ -148,9 +218,7 @@ function AssistantTurnBlock({
         </div>
       )}
 
-      <div className="text-[#E4E4E7] leading-6 whitespace-pre-line">
-        {renderInlineCodeText(turn.content)}
-      </div>
+      <RichMarkdownContent content={turn.content} />
 
       {turn.suggestions && turn.suggestions.length > 0 && (
         <div className="flex flex-col gap-2 pt-1">
@@ -327,7 +395,7 @@ export function ConversationView({
         </header>
 
         <div className="flex-1 overflow-y-auto px-6 py-4">
-          <div className="max-w-[700px] mx-auto flex flex-col gap-6">
+          <div className="max-w-[720px] mx-auto flex flex-col gap-6">
             {conversation.turns.map((turn) =>
               turn.role === 'user' ? (
                 <div
@@ -350,7 +418,7 @@ export function ConversationView({
             {isStreaming && (
               <div className="flex items-center gap-2 text-[12.5px] text-[#9A9AA1]">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>CanvixAI Companion is querying Gemini and preparing response...</span>
+                <span>CanvixAI Companion is analyzing your request with Gemini...</span>
               </div>
             )}
 
@@ -363,7 +431,7 @@ export function ConversationView({
         </div>
 
         <div className="px-6 pb-5 pt-2 shrink-0">
-          <div className="max-w-[700px] mx-auto rounded-2xl bg-[#202023] border border-[#2D2D32] p-3.5">
+          <div className="max-w-[720px] mx-auto rounded-2xl bg-[#202023] border border-[#2D2D32] p-3.5">
             <textarea
               rows={2}
               value={input}

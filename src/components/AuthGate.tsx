@@ -1,20 +1,34 @@
 import { useRef, useState } from 'react';
-import { AuthenticateWithRedirectCallback, SignIn, SignUp } from '@clerk/clerk-react';
+import { useSignIn, useSignUp } from '@clerk/clerk-react';
 import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react';
 import { CanvixLogo } from './Icons';
 
-export interface AuthSessionUser {
-  id: string;
-  name: string;
-  email: string;
-}
-
 interface AuthGateProps {
   clerkEnabled: boolean;
-  onApiAuthSuccess?: (payload: { token: string; user: AuthSessionUser }) => void;
 }
 
 type AuthMode = 'sign-in' | 'sign-up';
+
+const BLOCKED_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'fake.com',
+  'mailinator.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'yopmail.com',
+]);
+
+function isRealEmail(raw: string): boolean {
+  const email = raw.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return false;
+  if (email.includes('+clerk_test')) return false;
+  const domain = email.split('@')[1] ?? '';
+  return Boolean(domain) && !BLOCKED_DOMAINS.has(domain) && !domain.endsWith('.test');
+}
 
 function GoogleIcon() {
   return (
@@ -47,65 +61,185 @@ function AppleIcon() {
   );
 }
 
-function ApiEmailAuthCard({
+function ClerkAuthCard({
   mode,
   onSwitchMode,
   emailInputRef,
-  onAuthSuccess,
 }: {
   mode: AuthMode;
   onSwitchMode: (mode: AuthMode) => void;
   emailInputRef: React.RefObject<HTMLInputElement | null>;
-  onAuthSuccess?: (payload: { token: string; user: AuthSessionUser }) => void;
 }) {
+  const { isLoaded: signInLoaded, signIn, setActive: setSignInActive } = useSignIn();
+  const { isLoaded: signUpLoaded, signUp, setActive: setSignUpActive } = useSignUp();
+
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [pendingVerification, setPendingVerification] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
 
-  const handleOAuthHint = (provider: string) => {
+  const handleOAuth = async (strategy: 'oauth_google' | 'oauth_apple') => {
     setError(null);
-    setInfo(
-      `${provider} OAuth activates automatically once live Clerk keys are configured in your environment variables. Sign in or create an account with your verified email below.`,
-    );
-    emailInputRef.current?.focus();
+    if (!signInLoaded || !signUpLoaded || !signIn || !signUp) return;
+    setSubmitting(true);
+    try {
+      const target = mode === 'sign-up' ? signUp : signIn;
+      await target.authenticateWithRedirect({
+        strategy,
+        redirectUrl: '/sso-callback',
+        redirectUrlComplete: '/',
+      });
+    } catch (err: unknown) {
+      const msg =
+        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
+          ?.longMessage ||
+        (err instanceof Error ? err.message : 'Unable to start social authentication.');
+      setError(msg);
+      setSubmitting(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setInfo(null);
+
+    if (!isRealEmail(email)) {
+      setError('Enter a real, valid email address (test or disposable emails are blocked).');
+      return;
+    }
+
+    if (mode === 'sign-in') {
+      if (!signInLoaded || !signIn) return;
+      setSubmitting(true);
+      try {
+        const result = await signIn.create({
+          identifier: email.trim(),
+          password,
+        });
+        if (result.status === 'complete' && result.createdSessionId) {
+          await setSignInActive({ session: result.createdSessionId });
+        } else {
+          setError('Additional verification is required to complete sign-in.');
+        }
+      } catch (err: unknown) {
+        const msg =
+          (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
+            ?.longMessage ||
+          (err instanceof Error ? err.message : 'Invalid email or password.');
+        setError(msg);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!signUpLoaded || !signUp) return;
+    if (fullName.trim().length < 2 || !/[a-zA-Z]/.test(fullName)) {
+      setError('Please enter your real full name.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+
     setSubmitting(true);
-
     try {
-      const endpoint = mode === 'sign-up' ? '/api/auth/signup' : '/api/auth/login';
-      const body =
-        mode === 'sign-up'
-          ? { fullName: fullName.trim(), email: email.trim(), password }
-          : { email: email.trim(), password };
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+      const parts = fullName.trim().split(/\s+/);
+      const created = await signUp.create({
+        firstName: parts[0],
+        lastName: parts.slice(1).join(' ') || undefined,
+        emailAddress: email.trim(),
+        password,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Authentication failed.');
+
+      if (created.status === 'complete' && created.createdSessionId) {
+        await setSignUpActive({ session: created.createdSessionId });
         return;
       }
 
-      if (data.token && data.user && onAuthSuccess) {
-        onAuthSuccess({ token: data.token, user: data.user });
-      }
-    } catch {
-      setError('Network error connecting to authentication API.');
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
+      setPendingVerification(true);
+    } catch (err: unknown) {
+      const msg =
+        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
+          ?.longMessage ||
+        (err instanceof Error ? err.message : 'Unable to create account.');
+      setError(msg);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleVerifyEmailCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signUpLoaded || !signUp) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const result = await signUp.attemptEmailAddressVerification({
+        code: verificationCode.trim(),
+      });
+      if (result.status === 'complete' && result.createdSessionId) {
+        await setSignUpActive({ session: result.createdSessionId });
+      } else {
+        setError('Verification incomplete. Check the 6-digit code sent to your email.');
+      }
+    } catch (err: unknown) {
+      const msg =
+        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
+          ?.longMessage ||
+        (err instanceof Error ? err.message : 'Invalid verification code.');
+      setError(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (pendingVerification) {
+    return (
+      <form
+        onSubmit={handleVerifyEmailCode}
+        className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4"
+      >
+        <div className="flex flex-col gap-1">
+          <h2 className="font-display text-[17px] font-semibold text-[#F4F4F5]">
+            Verify your real email
+          </h2>
+          <p className="text-[12.5px] text-[#9A9AA1]">
+            Enter the 6-digit Clerk verification code sent to{' '}
+            <span className="text-[#F4F4F5] font-medium">{email}</span>.
+          </p>
+        </div>
+
+        {error && (
+          <div className="px-3 py-2 rounded-lg bg-red-950/40 border border-red-800/50 text-[12px] text-red-300">
+            {error}
+          </div>
+        )}
+
+        <input
+          required
+          inputMode="numeric"
+          value={verificationCode}
+          onChange={(e) => setVerificationCode(e.target.value)}
+          placeholder="123456"
+          className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[14px] font-mono tracking-widest text-[#F4F4F5] focus:outline-none focus:border-[#45454E]"
+        />
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="h-10 rounded-lg bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold hover:bg-white transition-colors"
+        >
+          {submitting ? 'Verifying...' : 'Verify & Enter Workspace'}
+        </button>
+      </form>
+    );
+  }
 
   return (
     <div className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4">
@@ -114,7 +248,7 @@ function ApiEmailAuthCard({
           {mode === 'sign-in' ? 'Login to CanvixAI' : 'Get Started with CanvixAI'}
         </h2>
         <p className="text-[12.5px] text-[#9A9AA1]">
-          Sign in or register your real account to access the AI workspace and billing.
+          Only verified Google, Apple, or real email accounts are permitted.
         </p>
       </div>
 
@@ -124,16 +258,11 @@ function ApiEmailAuthCard({
         </div>
       )}
 
-      {info && (
-        <div className="px-3 py-2 rounded-lg bg-[#23232A] border border-[#343440] text-[12px] text-[#D4D4D8]">
-          {info}
-        </div>
-      )}
-
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <button
           type="button"
-          onClick={() => handleOAuthHint('Google')}
+          disabled={submitting}
+          onClick={() => handleOAuth('oauth_google')}
           className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
         >
           <GoogleIcon />
@@ -142,7 +271,8 @@ function ApiEmailAuthCard({
 
         <button
           type="button"
-          onClick={() => handleOAuthHint('Apple')}
+          disabled={submitting}
+          onClick={() => handleOAuth('oauth_apple')}
           className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
         >
           <AppleIcon />
@@ -152,7 +282,7 @@ function ApiEmailAuthCard({
 
       <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
         <span className="h-px flex-1 bg-[#2A2A30]" />
-        <span>OR CONTINUE WITH EMAIL</span>
+        <span>OR CONTINUE WITH VERIFIED EMAIL</span>
         <span className="h-px flex-1 bg-[#2A2A30]" />
       </div>
 
@@ -185,7 +315,181 @@ function ApiEmailAuthCard({
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@gmail.com"
+            placeholder="name@company.com"
+            className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="auth-password" className="text-[12px] text-[#9A9AA1]">
+            Password
+          </label>
+          <input
+            id="auth-password"
+            type="password"
+            required
+            minLength={8}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Minimum 8 characters"
+            className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
+          />
+        </div>
+
+        {/* Clerk bot-protection widget target */}
+        <div id="clerk-captcha" />
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white disabled:opacity-50 transition-colors"
+        >
+          <span>
+            {submitting
+              ? 'Verifying...'
+              : mode === 'sign-in'
+                ? 'Login to Workspace'
+                : 'Get Started'}
+          </span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+
+        <p className="text-center text-[12px] text-[#8A8A93]">
+          {mode === 'sign-in' ? "Don't have an account? " : 'Already have an account? '}
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              onSwitchMode(mode === 'sign-in' ? 'sign-up' : 'sign-in');
+            }}
+            className="text-[#F4F4F5] font-medium hover:underline"
+          >
+            {mode === 'sign-in' ? 'Get Started' : 'Login'}
+          </button>
+        </p>
+      </form>
+    </div>
+  );
+}
+
+function StrictClerkRequiredCard({
+  mode,
+  onSwitchMode,
+  emailInputRef,
+}: {
+  mode: AuthMode;
+  onSwitchMode: (mode: AuthMode) => void;
+  emailInputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const blockAccess = (reason: string) => {
+    setError(reason);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'sign-up' && (fullName.trim().length < 2 || !/[a-zA-Z]/.test(fullName))) {
+      setError('Enter your real full name.');
+      return;
+    }
+    if (!isRealEmail(email)) {
+      setError('Test or disposable emails are blocked. Enter a real email address.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    blockAccess(
+      'Clerk API authentication requires live VITE_CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY in environment variables. Fake or unverified sessions are blocked.',
+    );
+  };
+
+  return (
+    <div className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <h2 className="font-display text-[17px] font-semibold text-[#F4F4F5]">
+          {mode === 'sign-in' ? 'Login to CanvixAI' : 'Get Started with CanvixAI'}
+        </h2>
+        <p className="text-[12.5px] text-[#9A9AA1]">
+          Only verified Google, Apple, or real email accounts are permitted.
+        </p>
+      </div>
+
+      {error && (
+        <div className="px-3 py-2 rounded-lg bg-red-950/40 border border-red-800/50 text-[12px] text-red-300">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() =>
+            blockAccess(
+              'Google OAuth requires live Clerk keys (VITE_CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY) in .env / Vercel.',
+            )
+          }
+          className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
+        >
+          <GoogleIcon />
+          <span>Continue with Google</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            blockAccess(
+              'Apple OAuth requires live Clerk keys (VITE_CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY) in .env / Vercel.',
+            )
+          }
+          className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
+        >
+          <AppleIcon />
+          <span>Continue with Apple</span>
+        </button>
+      </div>
+
+      <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
+        <span className="h-px flex-1 bg-[#2A2A30]" />
+        <span>OR CONTINUE WITH VERIFIED EMAIL</span>
+        <span className="h-px flex-1 bg-[#2A2A30]" />
+      </div>
+
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+        {mode === 'sign-up' && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="auth-name" className="text-[12px] text-[#9A9AA1]">
+              Full Name
+            </label>
+            <input
+              id="auth-name"
+              type="text"
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Your full name"
+              className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
+            />
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="auth-email" className="text-[12px] text-[#9A9AA1]">
+            Email address
+          </label>
+          <input
+            ref={emailInputRef}
+            id="auth-email"
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@company.com"
             className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
           />
         </div>
@@ -208,16 +512,9 @@ function ApiEmailAuthCard({
 
         <button
           type="submit"
-          disabled={submitting}
-          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white disabled:opacity-50 transition-colors"
+          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white transition-colors"
         >
-          <span>
-            {submitting
-              ? 'Authenticating...'
-              : mode === 'sign-in'
-                ? 'Login to Workspace'
-                : 'Get Started'}
-          </span>
+          <span>{mode === 'sign-in' ? 'Login to Workspace' : 'Get Started'}</span>
           <ArrowRight className="w-4 h-4" />
         </button>
 
@@ -227,7 +524,6 @@ function ApiEmailAuthCard({
             type="button"
             onClick={() => {
               setError(null);
-              setInfo(null);
               onSwitchMode(mode === 'sign-in' ? 'sign-up' : 'sign-in');
             }}
             className="text-[#F4F4F5] font-medium hover:underline"
@@ -240,19 +536,9 @@ function ApiEmailAuthCard({
   );
 }
 
-export function AuthGate({ clerkEnabled, onApiAuthSuccess }: AuthGateProps) {
+export function AuthGate({ clerkEnabled }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>('sign-in');
   const emailInputRef = useRef<HTMLInputElement | null>(null);
-
-  if (clerkEnabled && window.location.pathname === '/sso-callback') {
-    return (
-      <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex flex-col items-center justify-center gap-3">
-        <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
-        <span className="text-[13px] text-[#9A9AA1]">Completing authentication...</span>
-        <AuthenticateWithRedirectCallback />
-      </div>
-    );
-  }
 
   const jumpToMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -304,7 +590,7 @@ export function AuthGate({ clerkEnabled, onApiAuthSuccess }: AuthGateProps) {
               CanvixAI Workspace
             </h1>
             <p className="text-[13px] text-[#9A9AA1] max-w-[380px] leading-relaxed">
-              Verified access with Google, Apple, or confirmed email.
+              Verified access with Google, Apple, or confirmed email via Clerk.
             </p>
           </div>
 
@@ -337,25 +623,22 @@ export function AuthGate({ clerkEnabled, onApiAuthSuccess }: AuthGateProps) {
           </div>
 
           {clerkEnabled ? (
-            <div className="w-full flex justify-center">
-              {mode === 'sign-in' ? (
-                <SignIn routing="virtual" />
-              ) : (
-                <SignUp routing="virtual" />
-              )}
-            </div>
-          ) : (
-            <ApiEmailAuthCard
+            <ClerkAuthCard
               mode={mode}
               onSwitchMode={setMode}
               emailInputRef={emailInputRef}
-              onAuthSuccess={onApiAuthSuccess}
+            />
+          ) : (
+            <StrictClerkRequiredCard
+              mode={mode}
+              onSwitchMode={setMode}
+              emailInputRef={emailInputRef}
             />
           )}
 
           <div className="inline-flex items-center gap-1.5 text-[11.5px] text-[#71717A]">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Secured API authentication &amp; Razorpay HMAC verification</span>
+            <span>Protected by Clerk real-user verification &amp; Stripe Checkout</span>
           </div>
         </div>
       </div>

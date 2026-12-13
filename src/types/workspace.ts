@@ -139,7 +139,7 @@ export interface McpServerItem {
 
 export type PlanId = 'starter' | 'pro' | 'team';
 export type BillingCycle = 'monthly' | 'annual';
-export type PaymentMethodType = 'qr' | 'upi' | 'card' | 'atm' | 'netbanking';
+export type PaymentMethodType = 'card' | 'upi' | 'qr' | 'link';
 
 export interface SubscriptionPlan {
   id: PlanId;
@@ -153,8 +153,8 @@ export interface SubscriptionPlan {
 
 export interface PaymentTransaction {
   id: string;
-  orderId: string;
-  paymentId: string;
+  sessionId: string;
+  paymentIntentId: string;
   planId: PlanId;
   planName: string;
   billingCycle: BillingCycle;
@@ -169,8 +169,8 @@ export interface PaymentTransaction {
 export interface BillingStatusResponse {
   currentPlanId: PlanId;
   billingCycle: BillingCycle;
-  razorpayConfigured: boolean;
-  razorpayKeyId: string;
+  stripeConfigured: boolean;
+  stripePublishableKey: string;
   userEmail: string;
   userName: string;
   transactions: PaymentTransaction[];

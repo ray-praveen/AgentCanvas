@@ -49,6 +49,8 @@ createRoot(document.getElementById('root')!).render(
     {isValidClerkKey ? (
       <ClerkProvider
         publishableKey={clerkPubKey}
+        signInFallbackRedirectUrl="/"
+        signUpFallbackRedirectUrl="/"
         afterSignOutUrl="/"
         appearance={clerkAppearance}
       >

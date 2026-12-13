@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AuthenticateWithRedirectCallback,
   ClerkLoaded,
   ClerkLoading,
   SignedIn,
@@ -12,6 +13,7 @@ import type {
   ActivePage,
   AutomationItem,
   BillingStatusResponse,
+  ChatTurn,
   Conversation,
   McpServerItem,
   McpTransport,
@@ -26,7 +28,7 @@ import {
   INITIAL_SKILLS,
   WORKFLOW_TEMPLATES,
 } from './data/mockWorkspace';
-import { AuthGate, type AuthSessionUser } from './components/AuthGate';
+import { AuthGate } from './components/AuthGate';
 import { CanvixLogo } from './components/Icons';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
@@ -46,22 +48,49 @@ import {
   WorkspacePickerModal,
 } from './components/Modals';
 
-const TOKEN_STORAGE_KEY = 'canvix_auth_token';
+interface AuthenticatedUserInfo {
+  id: string;
+  name: string;
+  email: string;
+}
 
-interface WorkspaceShellProps {
-  clerkEnabled: boolean;
-  currentUser: AuthSessionUser;
-  getAuthToken: () => Promise<string | null>;
-  onSessionSignOut?: () => void;
+const BLOCKED_EMAIL_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'fake.com',
+  'mailinator.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'yopmail.com',
+]);
+
+function isRealVerifiedEmail(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  if (!clean || clean.includes('+clerk_test')) return false;
+  const domain = clean.split('@')[1] ?? '';
+  return Boolean(domain) && !BLOCKED_EMAIL_DOMAINS.has(domain) && !domain.endsWith('.test');
 }
 
 function WorkspaceShell({
-  clerkEnabled,
   currentUser,
   getAuthToken,
-  onSessionSignOut,
-}: WorkspaceShellProps) {
-  const [activePage, setActivePage] = useState<ActivePage>({ type: 'home' });
+}: {
+  currentUser: AuthenticatedUserInfo;
+  getAuthToken: () => Promise<string | null>;
+}) {
+  const initialParams = new URLSearchParams(window.location.search);
+  const initialSessionId = initialParams.get('stripe_session_id');
+  const initialCanceled = initialParams.get('stripe_canceled') === 'true';
+
+  const [stripeSessionId, setStripeSessionId] = useState<string | null>(initialSessionId);
+  const [stripeCanceled, setStripeCanceled] = useState<boolean>(initialCanceled);
+  const [activePage, setActivePage] = useState<ActivePage>(
+    initialSessionId || initialCanceled ? { type: 'billing' } : { type: 'home' },
+  );
+
   const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
   const [automations, setAutomations] = useState<AutomationItem[]>(INITIAL_AUTOMATIONS);
   const [skills, setSkills] = useState<SkillItem[]>(INITIAL_SKILLS);
@@ -124,6 +153,7 @@ function WorkspaceShell({
     profile: string,
     workspace: string,
     model: string,
+    priorTurns: ChatTurn[],
   ) => {
     setIsStreaming(true);
     setChatError(null);
@@ -139,6 +169,7 @@ function WorkspaceShell({
           enabledSkills,
           profile,
           model,
+          history: priorTurns.map((t) => ({ role: t.role, content: t.content })),
         }),
       });
       const data = await response.json();
@@ -150,7 +181,7 @@ function WorkspaceShell({
       const rawActions: ToolActionItem[] = Array.isArray(data.actions)
         ? data.actions.map((a: Record<string, string>, idx: number) => ({
             id: `act-${Date.now()}-${idx}`,
-            name: a.name || 'inspect_workspace',
+            name: a.name || 'analyze_request',
             target: a.target || workspace,
             status:
               a.status === 'pending' || a.status === 'cancelled' ? a.status : 'completed',
@@ -209,6 +240,13 @@ function WorkspaceShell({
     const shortTitle =
       promptText.length > 36 ? `${promptText.slice(0, 36).trim()}...` : promptText;
 
+    const firstTurn: ChatTurn = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      timestamp: 'Just now',
+      content: promptText,
+    };
+
     const newConv: Conversation = {
       id: newId,
       title: shortTitle,
@@ -224,24 +262,26 @@ function WorkspaceShell({
           snippet: `// Workspace: ${selectedWorkspace}\nexport const initialized = true;`,
         },
       ],
-      turns: [
-        {
-          id: `u-${Date.now()}`,
-          role: 'user',
-          timestamp: 'Just now',
-          content: promptText,
-        },
-      ],
+      turns: [firstTurn],
     };
 
     setConversations((prev) => [newConv, ...prev]);
     setActivePage({ type: 'conversation', conversationId: newId });
-    callAgentChat(newId, promptText, newConv.profile, newConv.workspace, newConv.model);
+    callAgentChat(newId, promptText, newConv.profile, newConv.workspace, newConv.model, [
+      firstTurn,
+    ]);
   };
 
   const handleSendMessageInConv = (convId: string, text: string) => {
     const target = conversations.find((c) => c.id === convId);
     if (!target) return;
+
+    const nextTurn: ChatTurn = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      timestamp: 'Just now',
+      content: text,
+    };
 
     setConversations((prev) =>
       prev.map((c) =>
@@ -249,21 +289,20 @@ function WorkspaceShell({
           ? {
               ...c,
               relativeTime: '1s',
-              turns: [
-                ...c.turns,
-                {
-                  id: `u-${Date.now()}`,
-                  role: 'user',
-                  timestamp: 'Just now',
-                  content: text,
-                },
-              ],
+              turns: [...c.turns, nextTurn],
             }
           : c,
       ),
     );
 
-    callAgentChat(convId, text, target.profile, target.workspace, target.model);
+    callAgentChat(
+      convId,
+      text,
+      target.profile,
+      target.workspace,
+      target.model,
+      [...target.turns, nextTurn],
+    );
   };
 
   const handleContinueAction = (convId: string, turnId: string) => {
@@ -474,9 +513,6 @@ function WorkspaceShell({
         onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
         onOpenSettingsModal={() => setSettingsModalOpen(true)}
         currentPlanId={billing?.currentPlanId ?? 'starter'}
-        clerkEnabled={clerkEnabled}
-        sessionUser={currentUser}
-        onSessionSignOut={onSessionSignOut}
       />
 
       <main
@@ -604,6 +640,13 @@ function WorkspaceShell({
             currentUser={currentUser}
             authedFetch={authedFetch}
             onBillingUpdated={setBilling}
+            initialStripeSessionId={stripeSessionId}
+            initialStripeCanceled={stripeCanceled}
+            onClearStripeQuery={() => {
+              setStripeSessionId(null);
+              setStripeCanceled(false);
+              window.history.replaceState({}, '', '/');
+            }}
           />
         )}
       </main>
@@ -707,28 +750,37 @@ function ClerkVerifiedGate() {
     return (
       <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
         <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
-        <span className="text-[13px]">Verifying user account...</span>
+        <span className="text-[13px]">Verifying real user identity...</span>
       </div>
     );
   }
 
-  const hasVerifiedEmail = Boolean(
-    user?.emailAddresses.some((e) => e.verification?.status === 'verified'),
+  const verifiedEmailObj = user?.emailAddresses.find(
+    (e) => e.verification?.status === 'verified',
   );
   const hasVerifiedExternal = Boolean(
-    user?.externalAccounts.some((ext) => ext.verification?.status === 'verified'),
+    user?.externalAccounts.some(
+      (ext) =>
+        ext.verification?.status === 'verified' &&
+        (ext.provider === 'google' || ext.provider === 'apple'),
+    ),
   );
+  const email = verifiedEmailObj?.emailAddress || user?.primaryEmailAddress?.emailAddress || '';
 
-  if (!user || (!hasVerifiedEmail && !hasVerifiedExternal)) {
+  if (
+    !user ||
+    (!verifiedEmailObj && !hasVerifiedExternal) ||
+    (email && !isRealVerifiedEmail(email))
+  ) {
     return (
       <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex flex-col items-center justify-center px-4 gap-4">
         <div className="max-w-md w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 text-center flex flex-col gap-3">
           <h2 className="font-display text-[18px] font-semibold text-[#F4F4F5]">
-            Account Verification Required
+            Real Account Verification Required
           </h2>
           <p className="text-[13px] text-[#9A9AA1]">
-            Only users with a verified Google, Apple, or confirmed email identity can access
-            CanvixAI.
+            Test, fake, or unverified accounts cannot access CanvixAI. Sign in with a verified
+            Google, Apple, or confirmed email account.
           </p>
           <button
             type="button"
@@ -742,116 +794,18 @@ function ClerkVerifiedGate() {
     );
   }
 
-  const currentUser: AuthSessionUser = {
+  const currentUser: AuthenticatedUserInfo = {
     id: user.id,
-    name: user.fullName || user.firstName || user.primaryEmailAddress?.emailAddress || 'User',
-    email: user.primaryEmailAddress?.emailAddress || '',
+    name: user.fullName || user.firstName || email || 'User',
+    email,
   };
 
-  return <WorkspaceShell clerkEnabled currentUser={currentUser} getAuthToken={getToken} />;
-}
-
-function ApiAuthenticatedGate() {
-  const [token, setToken] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(TOKEN_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  });
-  const [user, setUser] = useState<AuthSessionUser | null>(null);
-  const [checking, setChecking] = useState(Boolean(token));
-
-  useEffect(() => {
-    if (!token) {
-      setUser(null);
-      setChecking(false);
-      return;
-    }
-
-    let active = true;
-    const validate = async () => {
-      setChecking(true);
-      try {
-        const res = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) {
-          throw new Error('Invalid session');
-        }
-        const data = (await res.json()) as { user: AuthSessionUser };
-        if (active) setUser(data.user);
-      } catch {
-        try {
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-        } catch {
-          // Ignore storage error
-        }
-        if (active) {
-          setToken(null);
-          setUser(null);
-        }
-      } finally {
-        if (active) setChecking(false);
-      }
-    };
-    validate();
-    return () => {
-      active = false;
-    };
-  }, [token]);
-
-  const handleAuthSuccess = ({ token: nextToken, user: nextUser }: { token: string; user: AuthSessionUser }) => {
-    try {
-      localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
-    } catch {
-      // Ignore storage error
-    }
-    setToken(nextToken);
-    setUser(nextUser);
-  };
-
-  const handleSignOut = async () => {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore network error on logout
-    }
-    try {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-    } catch {
-      // Ignore storage error
-    }
-    setToken(null);
-    setUser(null);
-  };
-
-  if (checking) {
-    return (
-      <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
-        <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
-        <span className="text-[13px]">Verifying session...</span>
-      </div>
-    );
-  }
-
-  if (!token || !user) {
-    return <AuthGate clerkEnabled={false} onApiAuthSuccess={handleAuthSuccess} />;
-  }
-
-  return (
-    <WorkspaceShell
-      clerkEnabled={false}
-      currentUser={user}
-      getAuthToken={async () => token}
-      onSessionSignOut={handleSignOut}
-    />
-  );
+  return <WorkspaceShell currentUser={currentUser} getAuthToken={getToken} />;
 }
 
 export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
   if (!clerkEnabled) {
-    return <ApiAuthenticatedGate />;
+    return <AuthGate clerkEnabled={false} />;
   }
 
   return (
@@ -864,12 +818,22 @@ export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
       </ClerkLoading>
 
       <ClerkLoaded>
-        <SignedOut>
-          <AuthGate clerkEnabled />
-        </SignedOut>
-        <SignedIn>
-          <ClerkVerifiedGate />
-        </SignedIn>
+        {window.location.pathname.startsWith('/sso-callback') ? (
+          <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex flex-col items-center justify-center gap-3">
+            <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
+            <span className="text-[13px] text-[#9A9AA1]">Completing Google / Apple sign-in...</span>
+            <AuthenticateWithRedirectCallback />
+          </div>
+        ) : (
+          <>
+            <SignedOut>
+              <AuthGate clerkEnabled />
+            </SignedOut>
+            <SignedIn>
+              <ClerkVerifiedGate />
+            </SignedIn>
+          </>
+        )}
       </ClerkLoaded>
     </>
   );

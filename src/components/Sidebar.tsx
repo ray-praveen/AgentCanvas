@@ -15,7 +15,6 @@ import {
   Settings,
 } from 'lucide-react';
 import type { ActivePage, Conversation, PlanId } from '../types/workspace';
-import type { AuthSessionUser } from './AuthGate';
 import { CanvixLogo } from './Icons';
 
 interface SidebarProps {
@@ -27,9 +26,6 @@ interface SidebarProps {
   onOpenWorkspaceModal: () => void;
   onOpenSettingsModal: () => void;
   currentPlanId: PlanId;
-  clerkEnabled: boolean;
-  sessionUser?: AuthSessionUser;
-  onSessionSignOut?: () => void;
 }
 
 const RUNTIME_OPTIONS = ['Local', 'Remote (localhost:3020)', 'Cloud Sandbox'];
@@ -98,60 +94,6 @@ function ClerkAccountRow({
   );
 }
 
-function SessionAccountRow({
-  collapsed,
-  user,
-  currentPlanId,
-  onOpenBilling,
-  onSignOut,
-}: {
-  collapsed: boolean;
-  user: AuthSessionUser;
-  currentPlanId: PlanId;
-  onOpenBilling: () => void;
-  onSignOut: () => void;
-}) {
-  const initial = (user.name.trim()[0] || user.email.trim()[0] || 'U').toUpperCase();
-
-  return (
-    <div className="border-t border-[#242428] px-2.5 py-2 flex items-center justify-between gap-2">
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span className="w-7 h-7 rounded-full bg-[#27272D] border border-[#3A3A42] flex items-center justify-center text-[11.5px] font-semibold text-[#F4F4F5] shrink-0">
-          {initial}
-        </span>
-        {!collapsed && (
-          <div className="flex flex-col min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[12px] font-medium text-[#F4F4F5] truncate">
-                {user.name}
-              </span>
-              <button
-                type="button"
-                onClick={onOpenBilling}
-                className="px-1.5 py-0.5 rounded bg-[#242429] border border-[#34343B] text-[9.5px] font-medium text-[#D4D4D8] hover:text-white shrink-0"
-              >
-                {PLAN_LABELS[currentPlanId]}
-              </button>
-            </div>
-            <span className="text-[10.5px] text-[#71717A] truncate">{user.email}</span>
-          </div>
-        )}
-      </div>
-      {!collapsed && (
-        <button
-          type="button"
-          onClick={onSignOut}
-          aria-label="Sign out"
-          title="Sign out"
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-[#1E1E22] transition-colors shrink-0"
-        >
-          <LogOut className="w-3.5 h-3.5" strokeWidth={1.6} />
-        </button>
-      )}
-    </div>
-  );
-}
-
 export function Sidebar({
   conversations,
   activePage,
@@ -161,9 +103,6 @@ export function Sidebar({
   onOpenWorkspaceModal,
   onOpenSettingsModal,
   currentPlanId,
-  clerkEnabled,
-  sessionUser,
-  onSessionSignOut,
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [filterMode, setFilterMode] = useState<'all' | 'active' | 'archived'>('all');
@@ -391,24 +330,11 @@ export function Sidebar({
           )}
         </div>
 
-        {clerkEnabled ? (
-          <ClerkAccountRow
-            collapsed={collapsed}
-            currentPlanId={currentPlanId}
-            onOpenBilling={() => onNavigate({ type: 'billing' })}
-          />
-        ) : (
-          sessionUser &&
-          onSessionSignOut && (
-            <SessionAccountRow
-              collapsed={collapsed}
-              user={sessionUser}
-              currentPlanId={currentPlanId}
-              onOpenBilling={() => onNavigate({ type: 'billing' })}
-              onSignOut={onSessionSignOut}
-            />
-          )
-        )}
+        <ClerkAccountRow
+          collapsed={collapsed}
+          currentPlanId={currentPlanId}
+          onOpenBilling={() => onNavigate({ type: 'billing' })}
+        />
       </div>
     </aside>
   );
