@@ -1,10 +1,17 @@
 import { useRef, useState } from 'react';
-import { AuthenticateWithRedirectCallback, useSignIn, useSignUp } from '@clerk/clerk-react';
+import { AuthenticateWithRedirectCallback, SignIn, SignUp } from '@clerk/clerk-react';
 import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react';
 import { CanvixLogo } from './Icons';
 
+export interface AuthSessionUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
 interface AuthGateProps {
   clerkEnabled: boolean;
+  onApiAuthSuccess?: (payload: { token: string; user: AuthSessionUser }) => void;
 }
 
 type AuthMode = 'sign-in' | 'sign-up';
@@ -40,186 +47,65 @@ function AppleIcon() {
   );
 }
 
-function ClerkAuthCard({
+function ApiEmailAuthCard({
   mode,
   onSwitchMode,
   emailInputRef,
+  onAuthSuccess,
 }: {
   mode: AuthMode;
   onSwitchMode: (mode: AuthMode) => void;
   emailInputRef: React.RefObject<HTMLInputElement | null>;
+  onAuthSuccess?: (payload: { token: string; user: AuthSessionUser }) => void;
 }) {
-  const { isLoaded: signInLoaded, signIn, setActive: setSignInActive } = useSignIn();
-  const { isLoaded: signUpLoaded, signUp, setActive: setSignUpActive } = useSignUp();
-
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [verificationCode, setVerificationCode] = useState('');
-  const [pendingVerification, setPendingVerification] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
-  const handleOAuth = async (strategy: 'oauth_google' | 'oauth_apple') => {
+  const handleOAuthHint = (provider: string) => {
     setError(null);
-    if (!signInLoaded || !signUpLoaded || !signIn || !signUp) return;
-    setSubmitting(true);
-    try {
-      if (mode === 'sign-up') {
-        await signUp.authenticateWithRedirect({
-          strategy,
-          redirectUrl: '/sso-callback',
-          redirectUrlComplete: '/',
-        });
-      } else {
-        await signIn.authenticateWithRedirect({
-          strategy,
-          redirectUrl: '/sso-callback',
-          redirectUrlComplete: '/',
-        });
-      }
-    } catch (err: unknown) {
-      const msg =
-        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
-          ?.longMessage ||
-        (err instanceof Error ? err.message : 'Unable to start social authentication.');
-      setError(msg);
-      setSubmitting(false);
-    }
+    setInfo(
+      `${provider} OAuth activates automatically once live Clerk keys are configured in your environment variables. Sign in or create an account with your verified email below.`,
+    );
+    emailInputRef.current?.focus();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Please enter a valid, real email address.');
-      return;
-    }
-
-    if (mode === 'sign-in') {
-      if (!signInLoaded || !signIn) return;
-      setSubmitting(true);
-      try {
-        const result = await signIn.create({
-          identifier: email.trim(),
-          password,
-        });
-        if (result.status === 'complete' && result.createdSessionId) {
-          await setSignInActive({ session: result.createdSessionId });
-        } else {
-          setError('Additional verification is required to sign in.');
-        }
-      } catch (err: unknown) {
-        const msg =
-          (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
-            ?.longMessage ||
-          (err instanceof Error ? err.message : 'Invalid email or password.');
-        setError(msg);
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    if (!signUpLoaded || !signUp) return;
-    if (fullName.trim().length < 2) {
-      setError('Please enter your real full name.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
-    }
-
+    setInfo(null);
     setSubmitting(true);
+
     try {
-      const parts = fullName.trim().split(/\s+/);
-      await signUp.create({
-        firstName: parts[0],
-        lastName: parts.slice(1).join(' ') || undefined,
-        emailAddress: email.trim(),
-        password,
+      const endpoint = mode === 'sign-up' ? '/api/auth/signup' : '/api/auth/login';
+      const body =
+        mode === 'sign-up'
+          ? { fullName: fullName.trim(), email: email.trim(), password }
+          : { email: email.trim(), password };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       });
-      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
-      setPendingVerification(true);
-    } catch (err: unknown) {
-      const msg =
-        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
-          ?.longMessage ||
-        (err instanceof Error ? err.message : 'Unable to create account.');
-      setError(msg);
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Authentication failed.');
+        return;
+      }
+
+      if (data.token && data.user && onAuthSuccess) {
+        onAuthSuccess({ token: data.token, user: data.user });
+      }
+    } catch {
+      setError('Network error connecting to authentication API.');
     } finally {
       setSubmitting(false);
     }
   };
-
-  const handleVerifyEmailCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!signUpLoaded || !signUp) return;
-    setError(null);
-    setSubmitting(true);
-    try {
-      const result = await signUp.attemptEmailAddressVerification({
-        code: verificationCode.trim(),
-      });
-      if (result.status === 'complete' && result.createdSessionId) {
-        await setSignUpActive({ session: result.createdSessionId });
-      } else {
-        setError('Verification incomplete. Check the 6-digit code sent to your email.');
-      }
-    } catch (err: unknown) {
-      const msg =
-        (err as { errors?: Array<{ longMessage?: string; message?: string }> })?.errors?.[0]
-          ?.longMessage ||
-        (err instanceof Error ? err.message : 'Invalid verification code.');
-      setError(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  if (pendingVerification) {
-    return (
-      <form
-        onSubmit={handleVerifyEmailCode}
-        className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4"
-      >
-        <div className="flex flex-col gap-1">
-          <h2 className="font-display text-[17px] font-semibold text-[#F4F4F5]">
-            Verify your email
-          </h2>
-          <p className="text-[12.5px] text-[#9A9AA1]">
-            Enter the 6-digit verification code sent to{' '}
-            <span className="text-[#F4F4F5] font-medium">{email}</span>.
-          </p>
-        </div>
-
-        {error && (
-          <div className="px-3 py-2 rounded-lg bg-red-950/40 border border-red-800/50 text-[12px] text-red-300">
-            {error}
-          </div>
-        )}
-
-        <input
-          required
-          inputMode="numeric"
-          value={verificationCode}
-          onChange={(e) => setVerificationCode(e.target.value)}
-          placeholder="123456"
-          className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[14px] font-mono tracking-widest text-[#F4F4F5] focus:outline-none focus:border-[#45454E]"
-        />
-
-        <button
-          type="submit"
-          disabled={submitting}
-          className="h-10 rounded-lg bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold hover:bg-white transition-colors"
-        >
-          {submitting ? 'Verifying...' : 'Verify & Open Workspace'}
-        </button>
-      </form>
-    );
-  }
 
   return (
     <div className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4">
@@ -228,7 +114,7 @@ function ClerkAuthCard({
           {mode === 'sign-in' ? 'Login to CanvixAI' : 'Get Started with CanvixAI'}
         </h2>
         <p className="text-[12.5px] text-[#9A9AA1]">
-          Verify your real identity to access the AI workspace and billing.
+          Sign in or register your real account to access the AI workspace and billing.
         </p>
       </div>
 
@@ -238,11 +124,16 @@ function ClerkAuthCard({
         </div>
       )}
 
+      {info && (
+        <div className="px-3 py-2 rounded-lg bg-[#23232A] border border-[#343440] text-[12px] text-[#D4D4D8]">
+          {info}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <button
           type="button"
-          disabled={submitting}
-          onClick={() => handleOAuth('oauth_google')}
+          onClick={() => handleOAuthHint('Google')}
           className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
         >
           <GoogleIcon />
@@ -251,8 +142,7 @@ function ClerkAuthCard({
 
         <button
           type="button"
-          disabled={submitting}
-          onClick={() => handleOAuth('oauth_apple')}
+          onClick={() => handleOAuthHint('Apple')}
           className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
         >
           <AppleIcon />
@@ -262,7 +152,7 @@ function ClerkAuthCard({
 
       <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
         <span className="h-px flex-1 bg-[#2A2A30]" />
-        <span>OR CONTINUE WITH VERIFIED EMAIL</span>
+        <span>OR CONTINUE WITH EMAIL</span>
         <span className="h-px flex-1 bg-[#2A2A30]" />
       </div>
 
@@ -295,7 +185,7 @@ function ClerkAuthCard({
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@company.com"
+            placeholder="you@gmail.com"
             className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
           />
         </div>
@@ -319,7 +209,7 @@ function ClerkAuthCard({
         <button
           type="submit"
           disabled={submitting}
-          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white transition-colors"
+          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white disabled:opacity-50 transition-colors"
         >
           <span>
             {submitting
@@ -337,6 +227,7 @@ function ClerkAuthCard({
             type="button"
             onClick={() => {
               setError(null);
+              setInfo(null);
               onSwitchMode(mode === 'sign-in' ? 'sign-up' : 'sign-in');
             }}
             className="text-[#F4F4F5] font-medium hover:underline"
@@ -349,163 +240,7 @@ function ClerkAuthCard({
   );
 }
 
-function UnconfiguredClerkAuthCard({
-  mode,
-  onSwitchMode,
-  emailInputRef,
-}: {
-  mode: AuthMode;
-  onSwitchMode: (mode: AuthMode) => void;
-  emailInputRef: React.RefObject<HTMLInputElement | null>;
-}) {
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-
-  const rejectUnverifiedAccess = (providerLabel: string) => {
-    setError(
-      `${providerLabel} verification is blocked until live Clerk keys (VITE_CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY) are configured. Unverified or fake users are not permitted.`,
-    );
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (mode === 'sign-up' && fullName.trim().length < 2) {
-      setError('Please enter your real full name.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
-    }
-    rejectUnverifiedAccess('Clerk email');
-  };
-
-  return (
-    <div className="w-full rounded-2xl bg-[#1C1C1F] border border-[#2B2B30] p-6 shadow-2xl flex flex-col gap-4">
-      <div className="flex flex-col gap-1">
-        <h2 className="font-display text-[17px] font-semibold text-[#F4F4F5]">
-          {mode === 'sign-in' ? 'Login to CanvixAI' : 'Get Started with CanvixAI'}
-        </h2>
-        <p className="text-[12.5px] text-[#9A9AA1]">
-          Verify your real identity to access the AI workspace and billing.
-        </p>
-      </div>
-
-      {error && (
-        <div className="px-3 py-2 rounded-lg bg-red-950/40 border border-red-800/50 text-[12px] text-red-300">
-          {error}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onClick={() => rejectUnverifiedAccess('Google OAuth')}
-          className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
-        >
-          <GoogleIcon />
-          <span>Continue with Google</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => rejectUnverifiedAccess('Apple OAuth')}
-          className="h-10 px-3 rounded-xl bg-[#242428] border border-[#34343B] text-[13px] font-medium text-[#F4F4F5] hover:bg-[#2C2C32] transition-colors inline-flex items-center justify-center gap-2"
-        >
-          <AppleIcon />
-          <span>Continue with Apple</span>
-        </button>
-      </div>
-
-      <div className="flex items-center gap-3 text-[11px] text-[#71717A]">
-        <span className="h-px flex-1 bg-[#2A2A30]" />
-        <span>OR CONTINUE WITH VERIFIED EMAIL</span>
-        <span className="h-px flex-1 bg-[#2A2A30]" />
-      </div>
-
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
-        {mode === 'sign-up' && (
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="auth-name" className="text-[12px] text-[#9A9AA1]">
-              Full Name
-            </label>
-            <input
-              id="auth-name"
-              type="text"
-              required
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Your full name"
-              className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
-            />
-          </div>
-        )}
-
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="auth-email" className="text-[12px] text-[#9A9AA1]">
-            Email address
-          </label>
-          <input
-            ref={emailInputRef}
-            id="auth-email"
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@company.com"
-            className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="auth-password" className="text-[12px] text-[#9A9AA1]">
-            Password
-          </label>
-          <input
-            id="auth-password"
-            type="password"
-            required
-            minLength={8}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Minimum 8 characters"
-            className="h-10 px-3 rounded-lg bg-[#141416] border border-[#2E2E35] text-[13px] text-[#F4F4F5] placeholder-[#6B6B74] focus:outline-none focus:border-[#45454E]"
-          />
-        </div>
-
-        <button
-          type="submit"
-          className="h-10 mt-1 rounded-xl bg-[#F4F4F5] text-[#141416] text-[13px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-white transition-colors"
-        >
-          <span>{mode === 'sign-in' ? 'Login to Workspace' : 'Get Started'}</span>
-          <ArrowRight className="w-4 h-4" />
-        </button>
-
-        <p className="text-center text-[12px] text-[#8A8A93]">
-          {mode === 'sign-in' ? "Don't have an account? " : 'Already have an account? '}
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              onSwitchMode(mode === 'sign-in' ? 'sign-up' : 'sign-in');
-            }}
-            className="text-[#F4F4F5] font-medium hover:underline"
-          >
-            {mode === 'sign-in' ? 'Get Started' : 'Login'}
-          </button>
-        </p>
-      </form>
-    </div>
-  );
-}
-
-export function AuthGate({ clerkEnabled }: AuthGateProps) {
+export function AuthGate({ clerkEnabled, onApiAuthSuccess }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>('sign-in');
   const emailInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -526,7 +261,6 @@ export function AuthGate({ clerkEnabled }: AuthGateProps) {
 
   return (
     <div className="h-screen w-screen bg-[#161618] text-[#EDEDEF] flex flex-col overflow-y-auto page-enter">
-      {/* Top Landing Navbar with Login & Get Started */}
       <header className="w-full max-w-5xl mx-auto px-6 py-4 flex items-center justify-between shrink-0">
         <div className="inline-flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#202024] border border-[#303036] flex items-center justify-center text-[#F4F4F5]">
@@ -570,7 +304,7 @@ export function AuthGate({ clerkEnabled }: AuthGateProps) {
               CanvixAI Workspace
             </h1>
             <p className="text-[13px] text-[#9A9AA1] max-w-[380px] leading-relaxed">
-              Verified access with Google, Apple, or confirmed email powered by Clerk.
+              Verified access with Google, Apple, or confirmed email.
             </p>
           </div>
 
@@ -603,22 +337,25 @@ export function AuthGate({ clerkEnabled }: AuthGateProps) {
           </div>
 
           {clerkEnabled ? (
-            <ClerkAuthCard
-              mode={mode}
-              onSwitchMode={setMode}
-              emailInputRef={emailInputRef}
-            />
+            <div className="w-full flex justify-center">
+              {mode === 'sign-in' ? (
+                <SignIn routing="virtual" />
+              ) : (
+                <SignUp routing="virtual" />
+              )}
+            </div>
           ) : (
-            <UnconfiguredClerkAuthCard
+            <ApiEmailAuthCard
               mode={mode}
               onSwitchMode={setMode}
               emailInputRef={emailInputRef}
+              onAuthSuccess={onApiAuthSuccess}
             />
           )}
 
           <div className="inline-flex items-center gap-1.5 text-[11.5px] text-[#71717A]">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Protected by Clerk identity verification &amp; Razorpay HMAC security</span>
+            <span>Secured API authentication &amp; Razorpay HMAC verification</span>
           </div>
         </div>
       </div>

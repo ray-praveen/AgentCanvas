@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useUser } from '@clerk/clerk-react';
 import {
   Building2,
   Check,
@@ -27,6 +26,7 @@ import type {
 interface BillingViewProps {
   billing: BillingStatusResponse | null;
   isLoading: boolean;
+  currentUser: { name: string; email: string };
   authedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   onBillingUpdated: (next: BillingStatusResponse) => void;
 }
@@ -154,14 +154,12 @@ function validateRealCardDetails(
 export function BillingView({
   billing,
   isLoading,
+  currentUser,
   authedFetch,
   onBillingUpdated,
 }: BillingViewProps) {
-  const { user } = useUser();
-  const realUserName =
-    user?.fullName || user?.firstName || billing?.userName || '';
-  const realUserEmail =
-    user?.primaryEmailAddress?.emailAddress || billing?.userEmail || '';
+  const realUserName = currentUser.name || billing?.userName || '';
+  const realUserEmail = currentUser.email || billing?.userEmail || '';
 
   const [cycle, setCycle] = useState<BillingCycle>(billing?.billingCycle ?? 'monthly');
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);

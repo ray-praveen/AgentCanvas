@@ -26,7 +26,7 @@ import {
   INITIAL_SKILLS,
   WORKFLOW_TEMPLATES,
 } from './data/mockWorkspace';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, type AuthSessionUser } from './components/AuthGate';
 import { CanvixLogo } from './components/Icons';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
@@ -46,11 +46,21 @@ import {
   WorkspacePickerModal,
 } from './components/Modals';
 
+const TOKEN_STORAGE_KEY = 'canvix_auth_token';
+
 interface WorkspaceShellProps {
+  clerkEnabled: boolean;
+  currentUser: AuthSessionUser;
   getAuthToken: () => Promise<string | null>;
+  onSessionSignOut?: () => void;
 }
 
-function WorkspaceShell({ getAuthToken }: WorkspaceShellProps) {
+function WorkspaceShell({
+  clerkEnabled,
+  currentUser,
+  getAuthToken,
+  onSessionSignOut,
+}: WorkspaceShellProps) {
   const [activePage, setActivePage] = useState<ActivePage>({ type: 'home' });
   const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
   const [automations, setAutomations] = useState<AutomationItem[]>(INITIAL_AUTOMATIONS);
@@ -464,6 +474,9 @@ function WorkspaceShell({ getAuthToken }: WorkspaceShellProps) {
         onOpenWorkspaceModal={() => setWorkspaceModalOpen(true)}
         onOpenSettingsModal={() => setSettingsModalOpen(true)}
         currentPlanId={billing?.currentPlanId ?? 'starter'}
+        clerkEnabled={clerkEnabled}
+        sessionUser={currentUser}
+        onSessionSignOut={onSessionSignOut}
       />
 
       <main
@@ -588,6 +601,7 @@ function WorkspaceShell({ getAuthToken }: WorkspaceShellProps) {
           <BillingView
             billing={billing}
             isLoading={billingLoading}
+            currentUser={currentUser}
             authedFetch={authedFetch}
             onBillingUpdated={setBilling}
           />
@@ -728,12 +742,116 @@ function ClerkVerifiedGate() {
     );
   }
 
-  return <WorkspaceShell getAuthToken={getToken} />;
+  const currentUser: AuthSessionUser = {
+    id: user.id,
+    name: user.fullName || user.firstName || user.primaryEmailAddress?.emailAddress || 'User',
+    email: user.primaryEmailAddress?.emailAddress || '',
+  };
+
+  return <WorkspaceShell clerkEnabled currentUser={currentUser} getAuthToken={getToken} />;
+}
+
+function ApiAuthenticatedGate() {
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [user, setUser] = useState<AuthSessionUser | null>(null);
+  const [checking, setChecking] = useState(Boolean(token));
+
+  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      setChecking(false);
+      return;
+    }
+
+    let active = true;
+    const validate = async () => {
+      setChecking(true);
+      try {
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          throw new Error('Invalid session');
+        }
+        const data = (await res.json()) as { user: AuthSessionUser };
+        if (active) setUser(data.user);
+      } catch {
+        try {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch {
+          // Ignore storage error
+        }
+        if (active) {
+          setToken(null);
+          setUser(null);
+        }
+      } finally {
+        if (active) setChecking(false);
+      }
+    };
+    validate();
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const handleAuthSuccess = ({ token: nextToken, user: nextUser }: { token: string; user: AuthSessionUser }) => {
+    try {
+      localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
+    } catch {
+      // Ignore storage error
+    }
+    setToken(nextToken);
+    setUser(nextUser);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore network error on logout
+    }
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    setToken(null);
+    setUser(null);
+  };
+
+  if (checking) {
+    return (
+      <div className="h-screen w-screen bg-[#161618] text-[#9A9AA1] flex flex-col items-center justify-center gap-3">
+        <CanvixLogo className="w-7 h-7 text-[#F4F4F5] animate-pulse" />
+        <span className="text-[13px]">Verifying session...</span>
+      </div>
+    );
+  }
+
+  if (!token || !user) {
+    return <AuthGate clerkEnabled={false} onApiAuthSuccess={handleAuthSuccess} />;
+  }
+
+  return (
+    <WorkspaceShell
+      clerkEnabled={false}
+      currentUser={user}
+      getAuthToken={async () => token}
+      onSessionSignOut={handleSignOut}
+    />
+  );
 }
 
 export default function App({ clerkEnabled }: { clerkEnabled: boolean }) {
   if (!clerkEnabled) {
-    return <AuthGate clerkEnabled={false} />;
+    return <ApiAuthenticatedGate />;
   }
 
   return (
