@@ -1,9 +1,11 @@
-# Environment variables
+
+# Environment files - keep private
 .env
+.env.*
 .env.local
 .env.development
 .env.production
-.env.*.local
+.env.example
 
 # Dependencies
 node_modules/
@@ -12,13 +14,13 @@ node_modules/
 dist/
 build/
 
-# Vercel
+# Vercel configuration
 .vercel/
 
-.env
-.env.*
-!.env.example
+# System files
+.DS_Store
+Thumbs.db
 
-node_modules/
-dist/
-.vercel/
+# Debug logs
+npm-debug.log*
+yarn-debug.log*
