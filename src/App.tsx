@@ -172,9 +172,35 @@ function WorkspaceShell({
           history: priorTurns.map((t) => ({ role: t.role, content: t.content })),
         }),
       });
-      const data = await response.json();
+      const responseText = await response.text();
+      let data: {
+        error?: string;
+        title?: string;
+        thinking?: string;
+        statusText?: string;
+        modelUsed?: string;
+        suggestions?: unknown;
+        actions?: unknown;
+        content?: string;
+        requiresConfirmation?: boolean;
+        nextStepSummary?: string;
+      };
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        setChatError(
+          response.ok
+            ? 'The chat API returned an invalid response. Please try again.'
+            : `The chat API returned a non-JSON error (HTTP ${response.status}). Check the deployment logs.`,
+        );
+        return;
+      }
       if (!response.ok) {
         setChatError(data.error || 'Agent request failed.');
+        return;
+      }
+      if (typeof data.content !== 'string' || !data.content.trim()) {
+        setChatError('Gemini returned an empty answer. Please try again.');
         return;
       }
 

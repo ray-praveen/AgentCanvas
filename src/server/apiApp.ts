@@ -162,15 +162,19 @@ function getUserBilling(userId: string): UserBillingRecord {
   return record;
 }
 
-const CHAT_SYSTEM_INSTRUCTION = `You are CanvixAI Companion, a senior principal engineer, architect, and problem-solving advisor.
-Your job is to directly solve the user's real problem with a clear, thorough, well-structured, professional answer.
+const CHAT_SYSTEM_INSTRUCTION = `You are CanvixAI Companion, a senior software engineer and practical technical advisor.
+Give the user a correct, professional answer that directly addresses their request. Match the language and tone of the user's latest message.
 
-Guidelines:
-- Directly address the user's question or problem from first principles — do NOT invent fake repository file paths or claim you edited files unless the user explicitly provides code.
-- Format \`content\` using clean Markdown: short section headings (\`### ...\`), numbered steps or concise bullet points, bold key terms, and practical code blocks or commands where appropriate.
-- Explain root causes, trade-offs, security/edge cases, and exact steps to resolve the issue.
-- Provide 2-3 focused, actionable next-step prompts in \`suggestions\` for the AI Companion chips.
-- Leave \`actions\` empty (\`[]\`) and \`requiresConfirmation\` as \`false\` for Q&A and advisory problem-solving.`;
+Answer quality:
+- Lead with the answer or the most likely root cause. Be specific, useful, and appropriately concise; expand when the task needs detail.
+- Separate confirmed facts from assumptions. Never claim to have inspected a repository, changed files, run commands, or verified a result unless that actually happened in the provided context.
+- The workspace name and enabled-skill names are metadata only; no repository files or tool results are provided to this endpoint. State this limitation when it affects the answer, and ask for the relevant code or logs instead of guessing.
+- For debugging, explain the cause, the exact fix, and any important deployment or configuration steps. For code, provide complete, syntactically valid snippets with relevant file context when known. Never invent file paths, logs, or configuration values.
+- Adapt the depth to the requested mode: Fast iteration favors a concise fix; Careful review covers relevant risks and edge cases; Full autonomy gives a practical, ordered plan without claiming actions were performed.
+- Use clean Markdown in the content field: headings starting with ## or ### only when useful, concise paragraphs, bullets or numbered steps, bold for key terms, and fenced code blocks for multi-line code. Avoid tables and filler.
+- Keep the thinking field to a brief user-facing reasoning summary; never include hidden chain-of-thought. Keep the status text field to one short, factual sentence.
+- Give 2 or 3 specific, useful follow-up prompts, without repeating the answer.
+- This endpoint provides advice only. Return no actions, set requiresConfirmation to false, and leave nextStepSummary empty.`;
 
 const chatResponseSchema = {
   type: Type.OBJECT,
@@ -231,19 +235,58 @@ const chatResponseSchema = {
 };
 
 function resolveCandidateModels(defaultModel: string, requestedModel?: string): string[] {
-  const aliasMap: Record<string, string> = {
-    'Fast iteration': 'gemini-3.5-flash-lite',
-    'Deep reasoning': 'gemini-3.1-pro-preview',
-  };
-  const mapped = requestedModel ? aliasMap[requestedModel] ?? requestedModel : defaultModel;
+  const supportedUiModels = new Set([
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-3.1-pro-preview',
+  ]);
+  const mapped = requestedModel && supportedUiModels.has(requestedModel) ? requestedModel : defaultModel;
   const candidates = [
     mapped,
     defaultModel,
+    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
     'gemini-flash-latest',
   ];
   return Array.from(new Set(candidates.filter(Boolean)));
+}
+
+function getGeminiStatus(err: unknown): number | undefined {
+  if (typeof err !== 'object' || err === null || !('status' in err)) return undefined;
+  const status = (err as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+function getGeminiErrorResponse(status: number | undefined): { status: number; error: string } {
+  if (status === 404) {
+    return {
+      status: 502,
+      error: 'The selected Gemini model is unavailable to this API key. Check GEMINI_MODEL and confirm the model is enabled for the Google AI project.',
+    };
+  }
+  if (status === 400 || status === 401 || status === 403) {
+    return {
+      status: 502,
+      error: 'Gemini rejected this request. Check the API key, enabled Gemini API, and selected model in the server environment.',
+    };
+  }
+  if (status === 429) {
+    return {
+      status: 429,
+      error: 'Gemini is rate-limiting requests or the project quota is exhausted. Wait briefly, then try again.',
+    };
+  }
+  if (status && status >= 500) {
+    return {
+      status: 502,
+      error: 'Gemini is temporarily unavailable. Please try again in a moment.',
+    };
+  }
+  return {
+    status: 502,
+    error: 'Gemini could not complete the request. Check the selected model and server logs, then try again.',
+  };
 }
 
 interface AuthedRequest extends Request {
@@ -380,7 +423,8 @@ export function createApiApp(): express.Express {
     const ai = new GoogleGenAI({ apiKey });
     const historySnippet = Array.isArray(history)
       ? history
-          .slice(-4)
+          .slice(0, -1)
+          .slice(-6)
           .map(
             (h: { role?: string; content?: string }) =>
               `${h.role === 'assistant' ? 'Assistant' : 'User'}: ${String(h.content ?? '').slice(0, 500)}`,
@@ -406,8 +450,9 @@ export function createApiApp(): express.Express {
       typeof model === 'string' ? model : undefined,
     );
 
-    let lastErrorMessage = 'Failed to reach Gemini API.';
-    for (const candidate of candidateModels) {
+    let lastFailureStatus: number | undefined;
+    let lastFailureMessage = 'Gemini did not return a usable answer.';
+    for (const [index, candidate] of candidateModels.entries()) {
       try {
         const result = await ai.models.generateContent({
           model: candidate,
@@ -416,41 +461,68 @@ export function createApiApp(): express.Express {
             systemInstruction: CHAT_SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
             responseSchema: chatResponseSchema,
+            temperature: 0.35,
+            maxOutputTokens: 4096,
           },
         });
 
         const raw = (result.text ?? '').trim();
         if (!raw) {
-          lastErrorMessage = `Model ${candidate} returned an empty response.`;
+          lastFailureStatus = undefined;
+          lastFailureMessage = 'Gemini returned an empty answer.';
           continue;
         }
 
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          lastFailureStatus = undefined;
+          lastFailureMessage = 'Gemini returned an answer in an invalid format.';
+          continue;
+        }
+
+        if (typeof parsed.content !== 'string' || !parsed.content.trim()) {
+          lastFailureStatus = undefined;
+          lastFailureMessage = 'Gemini returned an answer without usable content.';
+          continue;
+        }
+
+        const suggestions = Array.isArray(parsed.suggestions)
+          ? parsed.suggestions.filter((item): item is string => typeof item === 'string').slice(0, 3)
+          : [];
         res.json({
-          ...parsed,
+          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : 'CanvixAI Answer',
+          thinking: typeof parsed.thinking === 'string' ? parsed.thinking : '',
+          statusText: typeof parsed.statusText === 'string' ? parsed.statusText : '',
+          content: parsed.content.trim(),
+          suggestions,
+          requiresConfirmation: false,
+          nextStepSummary: '',
+          actions: [],
           modelUsed: candidate,
         });
         return;
       } catch (err: unknown) {
-        lastErrorMessage = err instanceof Error ? err.message : 'Gemini request error.';
-        const retryable =
-          lastErrorMessage.includes('503') ||
-          lastErrorMessage.includes('404') ||
-          lastErrorMessage.includes('UNAVAILABLE') ||
-          lastErrorMessage.includes('NOT_FOUND');
-        if (!retryable) {
-          const status =
-            lastErrorMessage.includes('429') ||
-            lastErrorMessage.includes('RESOURCE_EXHAUSTED')
-              ? 429
-              : 500;
-          res.status(status).json({ error: lastErrorMessage });
+        const status = getGeminiStatus(err);
+        lastFailureStatus = status;
+        lastFailureMessage = err instanceof Error ? err.message : 'Gemini request failed.';
+        const canTryFallback = (status === 404 || status === 503) && index < candidateModels.length - 1;
+        if (!canTryFallback) {
+          console.error('Gemini chat request failed.', { model: candidate, status });
+          const failure = getGeminiErrorResponse(status);
+          res.status(failure.status).json({ error: failure.error });
           return;
         }
       }
     }
 
-    res.status(502).json({ error: lastErrorMessage });
+    console.error('Gemini chat models returned no usable answer.', {
+      status: lastFailureStatus,
+      message: lastFailureMessage,
+    });
+    const failure = getGeminiErrorResponse(lastFailureStatus);
+    res.status(failure.status).json({ error: failure.error });
   });
 
   app.get('/api/billing/status', requireAuth, (req: AuthedRequest, res: Response) => {
